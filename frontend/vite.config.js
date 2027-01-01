@@ -13,8 +13,8 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          vendor: ['react', 'react-dom', 'react-router-dom'],
-          ui: ['lucide-react', '@radix-ui/react-dialog', '@radix-ui/react-dropdown-menu'],
+          vendor: ['react', 'react-dom', 'react-router', 'react-router-dom'],
+          ui: ['lucide-react', '@radix-ui/react-alert-dialog', 'sonner'],
         },
       },
     },
@@ -29,9 +29,7 @@ export default defineConfig({
       '/api': {
         target: process.env.VITE_API_URL || 'http://localhost:8000',
         changeOrigin: true,
-      }
-    }
+      },
+    },
   },
-  // Production mode'u zorla
-  mode: 'production',
 })

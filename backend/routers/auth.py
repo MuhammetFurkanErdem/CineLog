@@ -1,3 +1,4 @@
+import asyncio
 from datetime import timedelta
 import logging
 import re
@@ -24,6 +25,7 @@ from schemas import (
     UserResponse,
     UsernameCheckResponse,
 )
+from utils.rate_limit import rate_limit
 from utils.security import (
     create_access_token,
     decode_access_token,
@@ -35,8 +37,17 @@ from utils.security import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+_FORGOT_GENERIC_MESSAGE = (
+    "Eğer bu e-posta adresi sistemde kayıtlıysa, şifre sıfırlama bağlantısı gönderilmiştir."
+)
 
-@router.post("/google", response_model=Token)
+
+def _password_fingerprint(password_hash: str | None) -> str:
+    """Şifre değiştirildiğinde eski sıfırlama token'larını geçersiz kılmak için kısa parmak izi."""
+    return (password_hash or "")[-12:]
+
+
+@router.post("/google", response_model=Token, dependencies=[Depends(rate_limit(20, 60, "auth_google"))])
 async def google_login(auth_data: GoogleAuthRequest, db: Session = Depends(get_db)):
     """
     Google OAuth ile giriş yapar.
@@ -44,23 +55,20 @@ async def google_login(auth_data: GoogleAuthRequest, db: Session = Depends(get_d
     """
     current_settings = get_settings()
     try:
-        # Google ID token'ı doğrula
         idinfo = id_token.verify_oauth2_token(
             auth_data.token,
             google_requests.Request(),
             current_settings.google_client_id,
         )
 
-        # Google'dan gelen bilgileri al ve normalize et
         google_id = idinfo["sub"]
         email = idinfo["email"].strip().lower()
+        name = (idinfo.get("name") or "").strip()[:80] or None
         picture = idinfo.get("picture")
 
-        # Kullanıcıyı önce google_id ile ara
         user = db.query(User).filter(User.google_id == google_id).first()
 
         if not user:
-            # Aynı email ile kayıtlı mevcut kullanıcı varsa Google hesabını bağla
             existing_email_user = (
                 db.query(User).filter(func.lower(User.email) == email).first()
             )
@@ -68,15 +76,17 @@ async def google_login(auth_data: GoogleAuthRequest, db: Session = Depends(get_d
                 existing_email_user.google_id = google_id
                 if not existing_email_user.picture and picture:
                     existing_email_user.picture = picture
+                if not existing_email_user.display_name and name:
+                    existing_email_user.display_name = name
                 db.commit()
                 db.refresh(existing_email_user)
                 user = existing_email_user
             else:
-                # Benzersiz username oluştur
                 base_username = email.split("@")[0].lower()
                 base_username = "".join(
                     c if c.isalnum() or c == "_" else "" for c in base_username
                 ) or "user"
+                base_username = base_username[:25]
 
                 username = base_username
                 counter = 1
@@ -84,9 +94,9 @@ async def google_login(auth_data: GoogleAuthRequest, db: Session = Depends(get_d
                     username = f"{base_username}{counter}"
                     counter += 1
 
-                # Yeni kullanıcı oluştur
                 user = User(
                     username=username,
+                    display_name=name or username,
                     email=email,
                     google_id=google_id,
                     picture=picture,
@@ -94,8 +104,11 @@ async def google_login(auth_data: GoogleAuthRequest, db: Session = Depends(get_d
                 db.add(user)
                 db.commit()
                 db.refresh(user)
+        elif not user.display_name and name:
+            user.display_name = name
+            db.commit()
+            db.refresh(user)
 
-        # JWT token oluştur
         access_token = create_access_token(
             data={"sub": str(user.id), "email": user.email}
         )
@@ -106,7 +119,7 @@ async def google_login(auth_data: GoogleAuthRequest, db: Session = Depends(get_d
         logger.warning("Google token validation failed: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Geçersiz Google token: {exc}",
+            detail="Geçersiz Google kimlik doğrulama bilgisi",
         )
     except HTTPException:
         raise
@@ -114,49 +127,49 @@ async def google_login(auth_data: GoogleAuthRequest, db: Session = Depends(get_d
         logger.error("Google login failed: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Giriş hatası: {exc}",
+            detail="Google ile giriş yapılırken bir hata oluştu",
         )
 
 
 @router.get("/me", response_model=UserResponse)
 async def get_me(current_user: User = Depends(get_current_user)):
-    """
-    Mevcut kullanıcının bilgilerini döndürür.
-    Header'da Bearer token ile gönderilmelidir.
-    """
+    """Mevcut kullanıcının bilgilerini döndürür."""
     return current_user
+
+
+@router.post("/refresh", response_model=Token)
+async def refresh_token(current_user: User = Depends(get_current_user)):
+    """Geçerli oturum için taze bir JWT access token döndürür."""
+    access_token = create_access_token(
+        data={"sub": str(current_user.id), "email": current_user.email}
+    )
+    return {"access_token": access_token, "token_type": "bearer"}
 
 
 @router.post("/logout")
 async def logout():
-    """
-    Çıkış yapar (Frontend'de token'ı silmek yeterli).
-    """
+    """Çıkış yapar (Frontend'de token'ı silmek yeterli)."""
     return {"message": "Başarıyla çıkış yapıldı"}
 
 
 # ==================== REGISTER / LOGIN ENDPOINTS ====================
 
 
-@router.post("/register", response_model=AuthResponse)
+@router.post("/register", response_model=AuthResponse, dependencies=[Depends(rate_limit(10, 60, "auth_register"))])
 async def register(
     register_data: RegisterRequest,
     db: Session = Depends(get_db),
 ):
-    """
-    Yeni kullanıcı kaydı oluşturur.
-    """
+    """Yeni kullanıcı kaydı oluşturur."""
     username = register_data.username.lower().strip()
     email = register_data.email.strip().lower()
 
-    # Username sadece harf, rakam ve alt çizgi içerebilir
     if not re.match(r"^[a-z0-9_]+$", username):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Kullanıcı adı sadece harf, rakam ve alt çizgi içerebilir",
         )
 
-    # Username müsaitlik kontrolü
     existing_username = db.query(User).filter(User.username == username).first()
     if existing_username:
         raise HTTPException(
@@ -164,7 +177,6 @@ async def register(
             detail="Bu kullanıcı adı zaten kullanılıyor",
         )
 
-    # Email müsaitlik kontrolü (case-insensitive)
     existing_email = db.query(User).filter(func.lower(User.email) == email).first()
     if existing_email:
         raise HTTPException(
@@ -172,7 +184,6 @@ async def register(
             detail="Bu email adresi zaten kullanılıyor",
         )
 
-    # Şifre gücü kontrolü
     is_valid, message = validate_password_strength(register_data.password)
     if not is_valid:
         raise HTTPException(
@@ -180,12 +191,11 @@ async def register(
             detail=message,
         )
 
-    # Şifreyi hash'le
     hashed_password = hash_password(register_data.password)
 
-    # Yeni kullanıcı oluştur
     new_user = User(
         username=username,
+        display_name=username,
         email=email,
         password_hash=hashed_password,
         picture=f"https://api.dicebear.com/7.x/avataaars/svg?seed={username}",
@@ -195,7 +205,6 @@ async def register(
     db.commit()
     db.refresh(new_user)
 
-    # JWT token oluştur
     access_token = create_access_token(
         data={"sub": str(new_user.id), "email": new_user.email}
     )
@@ -207,17 +216,14 @@ async def register(
     }
 
 
-@router.post("/login", response_model=AuthResponse)
+@router.post("/login", response_model=AuthResponse, dependencies=[Depends(rate_limit(15, 60, "auth_login"))])
 async def login(
     login_data: LoginRequest,
     db: Session = Depends(get_db),
 ):
-    """
-    Kullanıcı adı ve şifre ile giriş yapar.
-    """
+    """Kullanıcı adı veya e-posta ve şifre ile giriş yapar."""
     identifier = login_data.username.strip().lower()
 
-    # Kullanıcıyı bul (username veya email ile)
     user = (
         db.query(User)
         .filter(
@@ -232,7 +238,6 @@ async def login(
             detail="Kullanıcı adı veya şifre hatalı",
         )
 
-    # Şifre kontrolü
     if not user.password_hash:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -245,7 +250,6 @@ async def login(
             detail="Kullanıcı adı veya şifre hatalı",
         )
 
-    # JWT token oluştur
     access_token = create_access_token(
         data={"sub": str(user.id), "email": user.email}
     )
@@ -262,9 +266,7 @@ async def check_username(
     username: str,
     db: Session = Depends(get_db),
 ):
-    """
-    Kullanıcı adı müsaitlik kontrolü (real-time).
-    """
+    """Kullanıcı adı müsaitlik kontrolü (real-time)."""
     username = username.lower().strip()
 
     if len(username) < 3:
@@ -304,9 +306,7 @@ async def check_email(
     email: str,
     db: Session = Depends(get_db),
 ):
-    """
-    Email müsaitlik kontrolü.
-    """
+    """Email müsaitlik kontrolü."""
     normalized_email = email.strip().lower()
     existing = db.query(User).filter(func.lower(User.email) == normalized_email).first()
 
@@ -322,55 +322,45 @@ async def check_email(
     }
 
 
-@router.post("/forgot-password", response_model=MessageResponse)
+@router.post("/forgot-password", response_model=MessageResponse, dependencies=[Depends(rate_limit(5, 60, "auth_forgot"))])
 async def forgot_password(
     data: ForgotPasswordRequest,
     db: Session = Depends(get_db),
 ):
     """
     Şifre sıfırlama e-postası gönderir.
-    Güvenlik için, e-posta bulunamasa bile aynı başarılı mesajı döndürür (Email enumeration'ı engellemek için).
+    Email enumeration'ı engellemek için tüm durumlarda aynı yanıtı döndürür.
     """
     normalized_email = data.email.strip().lower()
     user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
 
-    if not user:
-        return {
-            "message": "Eğer bu e-posta adresi sistemde kayıtlıysa, şifre sıfırlama bağlantısı gönderilmiştir."
-        }
+    if not user or not user.password_hash:
+        return {"message": _FORGOT_GENERIC_MESSAGE}
 
-    if not user.password_hash:
-        return {
-            "message": "Bu hesap Google ile oluşturulmuş. Şifre sıfırlamak yerine Google ile giriş yapabilirsiniz."
-        }
-
-    # 15 dakikalık şifre sıfırlama token'ı oluştur
     reset_token = create_access_token(
-        data={"sub": str(user.id), "type": "reset_password"},
+        data={
+            "sub": str(user.id),
+            "type": "reset_password",
+            "pwh": _password_fingerprint(user.password_hash),
+        },
         expires_delta=timedelta(minutes=15),
     )
 
-    # E-posta gönder
     from utils.email_utils import send_reset_password_email
 
-    success = send_reset_password_email(user.email, reset_token)
-
+    success = await asyncio.to_thread(send_reset_password_email, user.email, reset_token)
     if not success:
-        logger.warning("Şifre sıfırlama e-postası gönderilemedi: %s", user.email)
+        logger.warning("Şifre sıfırlama e-postası gönderilemedi (user_id=%d)", user.id)
 
-    return {
-        "message": "Eğer bu e-posta adresi sistemde kayıtlıysa, şifre sıfırlama bağlantısı gönderilmiştir."
-    }
+    return {"message": _FORGOT_GENERIC_MESSAGE}
 
 
-@router.post("/reset-password", response_model=MessageResponse)
+@router.post("/reset-password", response_model=MessageResponse, dependencies=[Depends(rate_limit(10, 60, "auth_reset"))])
 async def reset_password(
     data: ResetPasswordRequest,
     db: Session = Depends(get_db),
 ):
-    """
-    Kullanıcının şifresini yeni şifre ile günceller.
-    """
+    """Kullanıcının şifresini tek kullanımlık sıfırlama token'ı ile günceller."""
     payload = decode_access_token(data.token)
     if not payload or payload.get("type") != "reset_password":
         raise HTTPException(
@@ -398,6 +388,14 @@ async def reset_password(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Kullanıcı bulunamadı",
+        )
+
+    # Tek kullanımlık doğrulama: şifre değiştikten sonra aynı token tekrar kullanılamaz
+    token_pwh = payload.get("pwh")
+    if token_pwh is not None and token_pwh != _password_fingerprint(user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Bu şifre sıfırlama bağlantısı daha önce kullanılmış veya geçersiz",
         )
 
     is_valid, message = validate_password_strength(data.new_password)

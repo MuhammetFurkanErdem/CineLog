@@ -26,7 +26,7 @@ DEFAULT_CORS_ORIGINS: list[str] = [
 
 
 class Settings(BaseSettings):
-    """Uygulama ayarları - ortam değişkenleri ve .env dosyasından yüklenir"""
+    """Uygulama ayarları - ortam değişkenleri ve .env dosyasından yüklenir."""
 
     # Database - Production'da Neon PostgreSQL, development'ta SQLite
     database_url: str = "sqlite:///./cinelog.db"
@@ -41,10 +41,10 @@ class Settings(BaseSettings):
             return raw_url.replace("postgres://", "postgresql://", 1)
         return raw_url
 
-    # JWT ayarları
+    # JWT ayarları (varsayılan 7 gün - hobi uygulaması için kesintisiz oturum)
     secret_key: str = DEFAULT_SECRET_KEY
     algorithm: str = "HS256"
-    access_token_expire_minutes: int = 30
+    access_token_expire_minutes: int = 10080
 
     # Google OAuth ayarları
     google_client_id: str = ""
@@ -101,5 +101,5 @@ class Settings(BaseSettings):
 
 @lru_cache()
 def get_settings() -> Settings:
-    """Ayarları singleton olarak döndürür"""
+    """Ayarları singleton olarak döndürür."""
     return Settings()

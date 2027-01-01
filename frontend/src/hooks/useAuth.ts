@@ -1,86 +1,159 @@
-import { useState, useEffect } from "react";
-import { User, currentUser as mockCurrentUser } from "../utils/mockData";
-import { clearLibrary } from "../utils/storage";
+import { useState, useEffect, useCallback } from "react";
+import { authService } from "../utils/api";
+
+export interface AuthUser {
+  id: number | string;
+  username: string;
+  name: string;
+  display_name?: string | null;
+  email?: string;
+  bio?: string | null;
+  avatar: string;
+  picture?: string | null;
+  joinDate?: string;
+  created_at?: string;
+}
 
 interface AuthState {
-  currentUser: User | null;
+  currentUser: AuthUser | null;
+  token: string | null;
   isAuthenticated: boolean;
 }
 
+export function normalizeAuthUser(raw: any): AuthUser {
+  const username = raw.username || "";
+  const displayName = raw.display_name || raw.name || username;
+  const avatar =
+    raw.picture ||
+    raw.avatar ||
+    `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(username || "user")}`;
+
+  return {
+    id: raw.id,
+    username,
+    name: displayName,
+    display_name: raw.display_name ?? raw.name ?? null,
+    email: raw.email,
+    bio: raw.bio ?? "",
+    avatar,
+    picture: raw.picture ?? raw.avatar ?? null,
+    joinDate: raw.created_at || raw.joinDate,
+    created_at: raw.created_at || raw.joinDate,
+  };
+}
+
+function readAuthState(): AuthState {
+  const token = localStorage.getItem("access_token");
+  if (!token) {
+    return { currentUser: null, token: null, isAuthenticated: false };
+  }
+
+  const stored = localStorage.getItem("currentUser");
+  if (stored) {
+    try {
+      const parsed = JSON.parse(stored);
+      return {
+        currentUser: normalizeAuthUser(parsed),
+        token,
+        isAuthenticated: true,
+      };
+    } catch {
+      localStorage.removeItem("currentUser");
+    }
+  }
+
+  return { currentUser: null, token, isAuthenticated: true };
+}
+
+let hydrationPromise: Promise<AuthUser | null> | null = null;
+
 export function useAuth() {
-  const [authState, setAuthState] = useState<AuthState>(() => {
-    // Initialize from localStorage
-    const stored = localStorage.getItem("currentUser");
-    if (stored) {
-      try {
-        const user = JSON.parse(stored);
-        return { currentUser: user, isAuthenticated: true };
-      } catch {
-        return { currentUser: null, isAuthenticated: false };
-      }
-    }
+  const [authState, setAuthState] = useState<AuthState>(readAuthState);
 
-    // Fallback to mock data if localStorage is empty
-    if (mockCurrentUser) {
-      localStorage.setItem("currentUser", JSON.stringify(mockCurrentUser));
-      return { currentUser: mockCurrentUser, isAuthenticated: true };
-    }
-
-    return { currentUser: null, isAuthenticated: false };
-  });
-
-  // Sync with localStorage changes (e.g., from other tabs)
+  // Sync across tabs and within same tab
   useEffect(() => {
-    const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === "currentUser") {
-        if (e.newValue) {
-          try {
-            const user = JSON.parse(e.newValue);
-            setAuthState({ currentUser: user, isAuthenticated: true });
-          } catch {
-            setAuthState({ currentUser: null, isAuthenticated: false });
-          }
-        } else {
-          setAuthState({ currentUser: null, isAuthenticated: false });
-        }
-      }
+    const syncState = () => setAuthState(readAuthState());
+    window.addEventListener("storage", syncState);
+    window.addEventListener("cinelog-auth-change", syncState);
+    return () => {
+      window.removeEventListener("storage", syncState);
+      window.removeEventListener("cinelog-auth-change", syncState);
     };
-
-    window.addEventListener("storage", handleStorageChange);
-    return () => window.removeEventListener("storage", handleStorageChange);
   }, []);
 
-  const login = (user: User) => {
-    localStorage.setItem("currentUser", JSON.stringify(user));
-    setAuthState({ currentUser: user, isAuthenticated: true });
-  };
-
-  const logout = () => {
-    // Mevcut kullanıcının localStorage verisini temizle
-    if (authState.currentUser?.id) {
-      clearLibrary(String(authState.currentUser.id));
+  // Hydrate fresh user profile from backend when token exists
+  useEffect(() => {
+    if (!authState.token) return;
+    if (authState.currentUser && authState.currentUser.name && authState.currentUser.username) {
+      return;
     }
+
+    let cancelled = false;
+    if (!hydrationPromise) {
+      hydrationPromise = authService
+        .getCurrentUser()
+        .then((data) => {
+          const normalized = normalizeAuthUser(data);
+          localStorage.setItem("currentUser", JSON.stringify(normalized));
+          window.dispatchEvent(new Event("cinelog-auth-change"));
+          return normalized;
+        })
+        .catch(() => null)
+        .finally(() => {
+          hydrationPromise = null;
+        });
+    }
+
+    hydrationPromise.then((user) => {
+      if (!cancelled && user) {
+        setAuthState({
+          currentUser: user,
+          token: localStorage.getItem("access_token"),
+          isAuthenticated: true,
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authState.token, authState.currentUser]);
+
+  const login = useCallback((user: any, token?: string) => {
+    if (token) {
+      localStorage.setItem("access_token", token);
+    }
+    const normalized = normalizeAuthUser(user);
+    localStorage.setItem("currentUser", JSON.stringify(normalized));
+    window.dispatchEvent(new Event("cinelog-auth-change"));
+    setAuthState({
+      currentUser: normalized,
+      token: token || localStorage.getItem("access_token"),
+      isAuthenticated: true,
+    });
+  }, []);
+
+  const logout = useCallback(() => {
     localStorage.removeItem("currentUser");
     localStorage.removeItem("access_token");
-    localStorage.removeItem("rememberedUsername");
-    setAuthState({ currentUser: null, isAuthenticated: false });
-  };
+    window.dispatchEvent(new Event("cinelog-auth-change"));
+    setAuthState({ currentUser: null, token: null, isAuthenticated: false });
+  }, []);
 
-  const updateUser = (updates: Partial<User>) => {
-    if (authState.currentUser) {
-      const updatedUser = { ...authState.currentUser, ...updates };
-      localStorage.setItem("currentUser", JSON.stringify(updatedUser));
-      setAuthState({ currentUser: updatedUser, isAuthenticated: true });
-    }
-  };
-
-  // Get token from localStorage
-  const token = localStorage.getItem("access_token");
+  const updateUser = useCallback((updates: Partial<AuthUser>) => {
+    setAuthState((prev) => {
+      if (!prev.currentUser) return prev;
+      const updated = normalizeAuthUser({ ...prev.currentUser, ...updates });
+      localStorage.setItem("currentUser", JSON.stringify(updated));
+      window.dispatchEvent(new Event("cinelog-auth-change"));
+      return { ...prev, currentUser: updated };
+    });
+  }, []);
 
   return {
     currentUser: authState.currentUser,
     isAuthenticated: authState.isAuthenticated,
-    token,
+    token: authState.token,
     login,
     logout,
     updateUser,

@@ -73,6 +73,7 @@ def test_friend_request_accept_mutual_reject_and_unfriend(client, create_user, a
         "isFriend": True,
         "hasPendingSent": False,
         "hasPendingReceived": False,
+        "pendingRequestId": None,
     }
 
     status_bob = client.get(

@@ -1,17 +1,27 @@
 import { useState, useEffect } from "react";
 import { Card, CardContent } from "../ui/card";
-import { BarChart3, Users, Trophy, Eye, EyeOff, Check, X, Loader2, Mail, Lock, User } from "lucide-react";
+import { BarChart3, Users, Trophy, Eye, EyeOff, Check, X, Loader2, Mail } from "lucide-react";
 import { TrendingMoviesCarousel } from "../shared/TrendingMoviesCarousel";
 import { GoogleLogin } from "@react-oauth/google";
 import { useNavigate } from "react-router-dom";
-import api from "../../utils/api";
-import { authService } from "../../utils/api";
+import api, { authService } from "../../utils/api";
+import { useAuth } from "../../hooks/useAuth";
 
 type TabType = "login" | "register";
+type LegalModalType = "terms" | "privacy" | null;
 
 export default function LoginPage() {
   const navigate = useNavigate();
+  const { isAuthenticated, login } = useAuth();
   const [activeTab, setActiveTab] = useState<TabType>("login");
+  const [legalModal, setLegalModal] = useState<LegalModalType>(null);
+
+  // Redirect authenticated users straight to home
+  useEffect(() => {
+    if (isAuthenticated) {
+      navigate("/", { replace: true });
+    }
+  }, [isAuthenticated, navigate]);
 
   // Login form state
   const [loginUsername, setLoginUsername] = useState(() => {
@@ -22,7 +32,7 @@ export default function LoginPage() {
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [rememberMe, setRememberMe] = useState(() => {
-    return localStorage.getItem("rememberedUsername") ? true : false;
+    return Boolean(localStorage.getItem("rememberedUsername"));
   });
 
   // Forgot password state
@@ -65,11 +75,10 @@ export default function LoginPage() {
     const timer = setTimeout(async () => {
       setUsernameChecking(true);
       try {
-        const response = await api.get(`/auth/check-username/${registerUsername}`);
+        const response = await api.get(`/auth/check-username/${encodeURIComponent(registerUsername)}`);
         setUsernameAvailable(response.data.available);
-        setUsernameMessage(response.data.message);
+        setUsernameMessage(response.data.message || "");
       } catch (error: any) {
-        console.error("Username check error:", error);
         setUsernameAvailable(false);
         setUsernameMessage(error.response?.data?.message || "Kontrol edilemedi");
       } finally {
@@ -94,13 +103,11 @@ export default function LoginPage() {
         setEmailAvailable(response.data.available);
         setEmailMessage(response.data.message || "");
       } catch (error: any) {
-        console.error("Email check error:", error);
-        // Hata durumunda kullanıcının kayıt olmasına izin ver
         if (error.response?.status === 400) {
           setEmailAvailable(false);
           setEmailMessage(error.response?.data?.message || "Bu email zaten kullanılıyor");
         } else {
-          setEmailAvailable(true); // API hatası durumunda kayda izin ver
+          setEmailAvailable(true);
           setEmailMessage("");
         }
       }
@@ -118,7 +125,7 @@ export default function LoginPage() {
     }
 
     let strength = 0;
-    const checks = [];
+    const checks: string[] = [];
 
     if (registerPassword.length >= 8) {
       strength += 25;
@@ -149,7 +156,7 @@ export default function LoginPage() {
     }
 
     setPasswordStrength(strength);
-    setPasswordMessage(checks.join(" | "));
+    setPasswordMessage(checks.join(" · "));
   }, [registerPassword]);
 
   const getPasswordStrengthColor = () => {
@@ -166,27 +173,11 @@ export default function LoginPage() {
     return "Güçlü";
   };
 
-  const saveUserToStorage = async () => {
-    try {
-      const userResponse = await api.get("/auth/me");
-
-      const userData = {
-        id: userResponse.data.id,
-        username: userResponse.data.username,
-        email: userResponse.data.email,
-        avatar: userResponse.data.picture || `https://api.dicebear.com/7.x/avataaars/svg?seed=${userResponse.data.username}`,
-        joinDate: userResponse.data.created_at,
-        bio: "",
-        socialLinks: { twitter: "", letterboxd: "", imdb: "" },
-        stats: { moviesWatched: 0, seriesWatched: 0, animeWatched: 0, totalHours: 0, favoriteGenres: [] },
-        favoriteMovies: [],
-        badges: []
-      };
-
-      localStorage.setItem("currentUser", JSON.stringify(userData));
-    } catch (error) {
-      console.error("Failed to fetch user info:", error);
-    }
+  const completeAuthSession = async (accessToken: string) => {
+    localStorage.setItem("access_token", accessToken);
+    const userResponse = await api.get("/auth/me");
+    login(userResponse.data, accessToken);
+    navigate("/", { replace: true });
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -196,22 +187,17 @@ export default function LoginPage() {
 
     try {
       const response = await api.post("/auth/login", {
-        username: loginUsername,
-        password: loginPassword
+        username: loginUsername.trim(),
+        password: loginPassword,
       });
 
-      const accessToken = response.data.access_token;
-      localStorage.setItem("access_token", accessToken);
-
-      // Handle "Remember Me" functionality
       if (rememberMe) {
-        localStorage.setItem("rememberedUsername", loginUsername);
+        localStorage.setItem("rememberedUsername", loginUsername.trim());
       } else {
         localStorage.removeItem("rememberedUsername");
       }
 
-      await saveUserToStorage();
-      navigate("/");
+      await completeAuthSession(response.data.access_token);
     } catch (err: any) {
       setLoginError(err.response?.data?.detail || "Giriş yapılırken bir hata oluştu");
     } finally {
@@ -225,10 +211,12 @@ export default function LoginPage() {
     setForgotError("");
     setForgotMessage("");
     try {
-      const response = await authService.forgotPassword(forgotEmail);
+      const response = await authService.forgotPassword(forgotEmail.trim());
       setForgotMessage(response.message);
     } catch (err: any) {
-      setForgotError(err.response?.data?.detail || "Sıfırlama bağlantısı gönderilirken bir hata oluştu.");
+      setForgotError(
+        err.response?.data?.detail || "Sıfırlama bağlantısı gönderilirken bir hata oluştu."
+      );
     } finally {
       setForgotLoading(false);
     }
@@ -239,7 +227,6 @@ export default function LoginPage() {
     setRegisterLoading(true);
     setRegisterError("");
 
-    // Validations
     if (registerPassword !== registerPasswordConfirm) {
       setRegisterError("Şifreler eşleşmiyor");
       setRegisterLoading(false);
@@ -267,44 +254,39 @@ export default function LoginPage() {
     try {
       const response = await api.post("/auth/register", {
         username: registerUsername,
-        email: registerEmail,
-        password: registerPassword
+        email: registerEmail.trim(),
+        password: registerPassword,
       });
 
-      const accessToken = response.data.access_token;
-      localStorage.setItem("access_token", accessToken);
-
-      await saveUserToStorage();
-      navigate("/");
+      await completeAuthSession(response.data.access_token);
     } catch (error: any) {
-      console.error("Register error:", error);
-      const message = error.response?.data?.detail || error.response?.data?.message || "Kayıt başarısız oldu";
-      setRegisterError(typeof message === 'string' ? message : JSON.stringify(message));
+      const message =
+        error.response?.data?.detail || error.response?.data?.message || "Kayıt başarısız oldu";
+      setRegisterError(typeof message === "string" ? message : JSON.stringify(message));
     } finally {
       setRegisterLoading(false);
     }
   };
 
   const handleGoogleSuccess = async (credentialResponse: any) => {
+    setLoginError("");
+    setRegisterError("");
     try {
       const response = await api.post("/auth/google", {
         token: credentialResponse.credential,
       });
-
-      const accessToken = response.data.access_token;
-      localStorage.setItem("access_token", accessToken);
-
-      await saveUserToStorage();
-      navigate("/");
-    } catch (error) {
-      console.error("Login failed:", error);
-      alert("Giriş başarısız oldu. Lütfen tekrar deneyin.");
+      await completeAuthSession(response.data.access_token);
+    } catch (error: any) {
+      const msg = error.response?.data?.detail || "Google ile giriş başarısız oldu. Lütfen tekrar deneyin.";
+      if (activeTab === "register") setRegisterError(msg);
+      else setLoginError(msg);
     }
   };
 
   const handleGoogleError = () => {
-    console.error("Google login failed");
-    alert("Google ile giriş başarısız oldu.");
+    const msg = "Google ile giriş başlatılamadı. Lütfen tekrar deneyin.";
+    if (activeTab === "register") setRegisterError(msg);
+    else setLoginError(msg);
   };
 
   return (
@@ -324,100 +306,156 @@ export default function LoginPage() {
         </div>
 
         {/* Sliding Auth Panel Container */}
-        <div className="max-w-[900px] mx-auto min-h-[600px] relative bg-[#111111] rounded-2xl shadow-2xl overflow-hidden border border-purple-500/10">
-
-          {/* Mobile Tab Header (Visible only on small screens) */}
+        <div className="max-w-[900px] mx-auto min-h-[660px] relative bg-[#111111] rounded-2xl shadow-2xl overflow-hidden border border-purple-500/10">
+          {/* Mobile Tab Header */}
           <div className="flex md:hidden absolute top-0 w-full z-50 bg-black/80 backdrop-blur-md border-b border-white/10">
             <button
               onClick={() => setActiveTab("login")}
-              className={`flex-1 py-4 text-center font-bold tracking-wide transition-all ${activeTab === "login"
+              className={`flex-1 py-4 text-center font-bold tracking-wide transition-all ${
+                activeTab === "login"
                   ? "text-purple-400 border-b-2 border-purple-500"
                   : "text-gray-400 hover:text-gray-300"
-                }`}
+              }`}
             >
               GİRİŞ YAP
             </button>
             <button
               onClick={() => setActiveTab("register")}
-              className={`flex-1 py-4 text-center font-bold tracking-wide transition-all ${activeTab === "register"
+              className={`flex-1 py-4 text-center font-bold tracking-wide transition-all ${
+                activeTab === "register"
                   ? "text-purple-400 border-b-2 border-purple-500"
                   : "text-gray-400 hover:text-gray-300"
-                }`}
+              }`}
             >
               KAYIT OL
             </button>
           </div>
 
-          {/* ========================================================
-              SIGN UP CONTAINER (Forms)
-              ======================================================== */}
+          {/* SIGN UP CONTAINER */}
           <div
-            className={`absolute top-0 left-0 w-full md:w-1/2 h-full flex flex-col justify-center p-8 sm:p-14 pt-20 md:pt-14 transition-all duration-700 ease-in-out ${activeTab === 'register'
-                ? 'translate-x-0 md:translate-x-[100%] opacity-100 z-20'
-                : 'translate-x-0 md:translate-x-[100%] opacity-0 z-0 pointer-events-none'
-              }`}
+            className={`absolute top-0 left-0 w-full md:w-1/2 h-full flex flex-col justify-center p-8 sm:p-12 pt-20 md:pt-12 transition-all duration-700 ease-in-out ${
+              activeTab === "register"
+                ? "translate-x-0 md:translate-x-[100%] opacity-100 z-20"
+                : "translate-x-0 md:translate-x-[100%] opacity-0 z-0 pointer-events-none"
+            }`}
           >
-            <div className="text-center mb-8">
+            <div className="text-center mb-6">
               <h2 className="text-3xl font-bold text-white tracking-wide">Hesap Oluştur</h2>
-              <p className="text-gray-400 mt-2 text-sm">CineLog topluluğuna katıl.</p>
+              <p className="text-gray-400 mt-1.5 text-sm">CineLog topluluğuna katıl.</p>
             </div>
 
-            <form onSubmit={handleRegister} className="space-y-4">
+            <form onSubmit={handleRegister} className="space-y-3.5">
               {registerError && (
                 <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm text-center">
                   {registerError}
                 </div>
               )}
 
-              <div className="relative">
-                <input
-                  type="text"
-                  value={registerUsername}
-                  onChange={(e) => setRegisterUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
-                  placeholder="Kullanıcı Adı"
-                  className="w-full px-4 py-3 bg-[#1a1a1a] border border-[#333] rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
-                  required
-                  minLength={3}
-                />
-                <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                  {usernameChecking && <Loader2 className="w-4 h-4 text-gray-500 animate-spin" />}
-                  {!usernameChecking && usernameAvailable === true && <Check className="w-4 h-4 text-purple-500" />}
-                  {!usernameChecking && usernameAvailable === false && <X className="w-4 h-4 text-red-500" />}
+              <div>
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={registerUsername}
+                    onChange={(e) =>
+                      setRegisterUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
+                    }
+                    placeholder="Kullanıcı Adı"
+                    className="w-full px-4 py-3 pr-10 bg-[#1a1a1a] border border-[#333] rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
+                    required
+                    minLength={3}
+                    maxLength={30}
+                  />
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                    {usernameChecking && <Loader2 className="w-4 h-4 text-gray-500 animate-spin" />}
+                    {!usernameChecking && usernameAvailable === true && (
+                      <Check className="w-4 h-4 text-green-400" />
+                    )}
+                    {!usernameChecking && usernameAvailable === false && (
+                      <X className="w-4 h-4 text-red-500" />
+                    )}
+                  </div>
                 </div>
+                {usernameMessage && (
+                  <p
+                    className={`text-xs mt-1 px-1 ${
+                      usernameAvailable ? "text-green-400" : "text-red-400"
+                    }`}
+                  >
+                    {usernameMessage}
+                  </p>
+                )}
               </div>
 
-              <div className="relative">
-                <input
-                  type="email"
-                  value={registerEmail}
-                  onChange={(e) => setRegisterEmail(e.target.value)}
-                  placeholder="E-posta (@ornek.com)"
-                  className="w-full px-4 py-3 bg-[#1a1a1a] border border-[#333] rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
-                  required
-                />
-                <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                  {emailAvailable === true && <Check className="w-4 h-4 text-purple-500" />}
-                  {emailAvailable === false && <X className="w-4 h-4 text-red-500" />}
+              <div>
+                <div className="relative">
+                  <input
+                    type="email"
+                    value={registerEmail}
+                    onChange={(e) => setRegisterEmail(e.target.value)}
+                    placeholder="E-posta (@ornek.com)"
+                    className="w-full px-4 py-3 pr-10 bg-[#1a1a1a] border border-[#333] rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
+                    required
+                  />
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                    {emailAvailable === true && <Check className="w-4 h-4 text-green-400" />}
+                    {emailAvailable === false && <X className="w-4 h-4 text-red-500" />}
+                  </div>
                 </div>
+                {emailMessage && (
+                  <p
+                    className={`text-xs mt-1 px-1 ${
+                      emailAvailable ? "text-green-400" : "text-red-400"
+                    }`}
+                  >
+                    {emailMessage}
+                  </p>
+                )}
               </div>
 
-              <div className="relative">
-                <input
-                  type={showRegisterPassword ? "text" : "password"}
-                  value={registerPassword}
-                  onChange={(e) => setRegisterPassword(e.target.value)}
-                  placeholder="Şifre"
-                  className="w-full px-4 py-3 bg-[#1a1a1a] border border-[#333] rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
-                  required
-                  minLength={8}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowRegisterPassword(!showRegisterPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-gray-300"
-                >
-                  {showRegisterPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+              <div>
+                <div className="relative">
+                  <input
+                    type={showRegisterPassword ? "text" : "password"}
+                    value={registerPassword}
+                    onChange={(e) => setRegisterPassword(e.target.value)}
+                    placeholder="Şifre"
+                    className="w-full px-4 py-3 pr-10 bg-[#1a1a1a] border border-[#333] rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
+                    required
+                    minLength={8}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowRegisterPassword(!showRegisterPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-gray-300"
+                    aria-label="Şifreyi göster/gizle"
+                  >
+                    {showRegisterPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+
+                {registerPassword && (
+                  <div className="mt-2 space-y-1 px-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-gray-400">Şifre Gücü</span>
+                      <span
+                        className={
+                          passwordStrength === 100
+                            ? "text-green-400 font-medium"
+                            : "text-gray-400"
+                        }
+                      >
+                        {getPasswordStrengthText()}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${getPasswordStrengthColor()}`}
+                        style={{ width: `${passwordStrength}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-gray-400 leading-tight">{passwordMessage}</p>
+                  </div>
+                )}
               </div>
 
               <div className="relative">
@@ -429,6 +467,9 @@ export default function LoginPage() {
                   className="w-full px-4 py-3 bg-[#1a1a1a] border border-[#333] rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
                   required
                 />
+                {registerPasswordConfirm && registerPassword !== registerPasswordConfirm && (
+                  <p className="text-xs text-red-400 mt-1 px-1">Şifreler eşleşmiyor</p>
+                )}
               </div>
 
               <button
@@ -437,16 +478,17 @@ export default function LoginPage() {
                   registerLoading ||
                   usernameAvailable !== true ||
                   emailAvailable === false ||
+                  passwordStrength < 100 ||
                   !registerEmail ||
                   !registerUsername ||
                   registerPassword !== registerPasswordConfirm
                 }
-                className="w-full md:w-3/4 mx-auto block py-3 mt-4 bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white font-bold rounded-lg transition-all shadow-[0_0_15px_rgba(168,85,247,0.3)] disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full md:w-3/4 mx-auto block py-3 mt-3 bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white font-bold rounded-lg transition-all shadow-[0_0_15px_rgba(168,85,247,0.3)] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {registerLoading ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : "KAYIT OL"}
               </button>
 
-              <div className="relative mt-6">
+              <div className="relative mt-5">
                 <div className="absolute inset-0 flex items-center">
                   <div className="w-full border-t border-[#333]"></div>
                 </div>
@@ -455,7 +497,7 @@ export default function LoginPage() {
                 </div>
               </div>
 
-              <div className="flex justify-center mt-4">
+              <div className="flex justify-center mt-3">
                 <GoogleLogin
                   onSuccess={handleGoogleSuccess}
                   onError={handleGoogleError}
@@ -468,14 +510,13 @@ export default function LoginPage() {
             </form>
           </div>
 
-          {/* ========================================================
-              SIGN IN CONTAINER (Forms)
-              ======================================================== */}
+          {/* SIGN IN CONTAINER */}
           <div
-            className={`absolute top-0 left-0 w-full md:w-1/2 h-full flex flex-col justify-center p-8 sm:p-14 pt-20 md:pt-14 transition-all duration-700 ease-in-out ${activeTab === 'login'
-                ? 'translate-x-0 opacity-100 z-20'
-                : 'translate-x-0 opacity-0 z-0 pointer-events-none'
-              }`}
+            className={`absolute top-0 left-0 w-full md:w-1/2 h-full flex flex-col justify-center p-8 sm:p-14 pt-20 md:pt-14 transition-all duration-700 ease-in-out ${
+              activeTab === "login"
+                ? "translate-x-0 opacity-100 z-20"
+                : "translate-x-0 opacity-0 z-0 pointer-events-none"
+            }`}
           >
             <div className="text-center mb-10">
               <div className="flex justify-center mb-4">
@@ -509,9 +550,17 @@ export default function LoginPage() {
                   value={loginPassword}
                   onChange={(e) => setLoginPassword(e.target.value)}
                   placeholder="Şifre"
-                  className="w-full px-4 py-3 bg-[#1a1a1a] border border-[#333] rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
+                  className="w-full px-4 py-3 pr-10 bg-[#1a1a1a] border border-[#333] rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
                   required
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowLoginPassword(!showLoginPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-gray-300"
+                  aria-label="Şifreyi göster/gizle"
+                >
+                  {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
 
               <div className="flex items-center justify-between mt-2 px-1 relative z-50">
@@ -523,7 +572,10 @@ export default function LoginPage() {
                     onChange={(e) => setRememberMe(e.target.checked)}
                     className="w-4 h-4 rounded bg-[#1a1a1a] border-[#333] text-purple-500 focus:ring-purple-500 accent-purple-500 cursor-pointer"
                   />
-                  <label htmlFor="rememberMe" className="text-sm text-gray-400 cursor-pointer select-none hover:text-gray-300 transition-colors">
+                  <label
+                    htmlFor="rememberMe"
+                    className="text-sm text-gray-400 cursor-pointer select-none hover:text-gray-300 transition-colors"
+                  >
                     Beni Hatırla
                   </label>
                 </div>
@@ -569,52 +621,50 @@ export default function LoginPage() {
             </form>
           </div>
 
-          {/* ========================================================
-              OVERLAY CONTAINER (Orange Sliding Panel)
-              ======================================================== */}
+          {/* OVERLAY SLIDING PANEL */}
           <div
-            className={`hidden md:block absolute top-0 left-1/2 w-1/2 h-full overflow-hidden transition-transform duration-700 ease-in-out z-50 ${activeTab === 'register' ? '-translate-x-full' : 'translate-x-0'
-              }`}
+            className={`hidden md:block absolute top-0 left-1/2 w-1/2 h-full overflow-hidden transition-transform duration-700 ease-in-out z-50 ${
+              activeTab === "register" ? "-translate-x-full" : "translate-x-0"
+            }`}
           >
             <div
-              className={`relative -left-full w-[200%] h-full bg-gradient-to-br from-purple-600 to-pink-500 text-white transition-transform duration-700 ease-in-out ${activeTab === 'register' ? 'translate-x-1/2' : 'translate-x-0'
-                }`}
+              className={`relative -left-full w-[200%] h-full bg-gradient-to-br from-purple-600 to-pink-500 text-white transition-transform duration-700 ease-in-out ${
+                activeTab === "register" ? "translate-x-1/2" : "translate-x-0"
+              }`}
             >
-
-              {/* Overlay Left (For Sign Up state -> switches back to Login) */}
               <div
-                className={`absolute top-0 left-0 flex flex-col items-center justify-center w-1/2 h-full p-12 text-center transition-transform duration-700 ease-in-out ${activeTab === 'register' ? 'translate-x-0' : '-translate-x-[20%]'
-                  }`}
+                className={`absolute top-0 left-0 flex flex-col items-center justify-center w-1/2 h-full p-12 text-center transition-transform duration-700 ease-in-out ${
+                  activeTab === "register" ? "translate-x-0" : "-translate-x-[20%]"
+                }`}
               >
                 <h2 className="text-4xl font-black mb-4 tracking-wider">Tekrar Hoş Geldin!</h2>
                 <p className="mb-8 font-medium text-white/90">
                   Zaten bir hesabın var mı? Kendi bilgilerinle giriş yap.
                 </p>
                 <button
-                  onClick={() => setActiveTab('login')}
+                  onClick={() => setActiveTab("login")}
                   className="px-12 py-3 border-2 border-white rounded-full font-bold tracking-wider hover:bg-white hover:text-purple-600 transition-colors shadow-lg"
                 >
                   GİRİŞ YAP
                 </button>
               </div>
 
-              {/* Overlay Right (For Sign In state -> switches to Register) */}
               <div
-                className={`absolute top-0 right-0 flex flex-col items-center justify-center w-1/2 h-full p-12 text-center transition-transform duration-700 ease-in-out ${activeTab === 'register' ? 'translate-x-[20%]' : 'translate-x-0'
-                  }`}
+                className={`absolute top-0 right-0 flex flex-col items-center justify-center w-1/2 h-full p-12 text-center transition-transform duration-700 ease-in-out ${
+                  activeTab === "register" ? "translate-x-[20%]" : "translate-x-0"
+                }`}
               >
                 <h2 className="text-4xl font-black mb-4 tracking-wider">Merhaba, Sinemasever!</h2>
                 <p className="mb-8 font-medium text-white/90">
                   Henüz bir hesabın yok mu? Hemen katıl ve keşfetmeye başla.
                 </p>
                 <button
-                  onClick={() => setActiveTab('register')}
+                  onClick={() => setActiveTab("register")}
                   className="px-12 py-3 border-2 border-white rounded-full font-bold tracking-wider hover:bg-white hover:text-purple-600 transition-colors shadow-lg"
                 >
                   KAYIT OL
                 </button>
               </div>
-
             </div>
           </div>
         </div>
@@ -626,7 +676,6 @@ export default function LoginPage() {
 
         {/* Features Grid */}
         <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-8">
-          {/* Feature 1: Stats */}
           <Card className="bg-white/5 backdrop-blur-xl border-purple-500/20 hover:bg-white/10 hover:border-purple-400/40 transition-all duration-500 group">
             <CardContent className="p-8 text-center space-y-5">
               <div className="w-20 h-20 mx-auto bg-gradient-to-br from-teal-400 to-cyan-500 rounded-3xl flex items-center justify-center shadow-lg shadow-teal-500/30 group-hover:shadow-teal-500/60 transition-shadow duration-500">
@@ -634,12 +683,11 @@ export default function LoginPage() {
               </div>
               <h3 className="text-2xl font-bold text-teal-400">Detaylı İstatistikler</h3>
               <p className="text-purple-200/60 text-base leading-relaxed">
-                İzlediğin film ve dizilerin detaylı analizini gör, izleme alışkanlıklarını keşfet.
+                İzlediğin film, dizi ve animelerin detaylı analizini gör, izleme alışkanlıklarını keşfet.
               </p>
             </CardContent>
           </Card>
 
-          {/* Feature 2: Social */}
           <Card className="bg-white/5 backdrop-blur-xl border-purple-500/20 hover:bg-white/10 hover:border-purple-400/40 transition-all duration-500 group">
             <CardContent className="p-8 text-center space-y-5">
               <div className="w-20 h-20 mx-auto bg-gradient-to-br from-yellow-400 to-orange-500 rounded-3xl flex items-center justify-center shadow-lg shadow-yellow-500/30 group-hover:shadow-yellow-500/60 transition-shadow duration-500">
@@ -652,7 +700,6 @@ export default function LoginPage() {
             </CardContent>
           </Card>
 
-          {/* Feature 3: Badges */}
           <Card className="bg-white/5 backdrop-blur-xl border-purple-500/20 hover:bg-white/10 hover:border-purple-400/40 transition-all duration-500 group">
             <CardContent className="p-8 text-center space-y-5">
               <div className="w-20 h-20 mx-auto bg-gradient-to-br from-pink-400 to-purple-500 rounded-3xl flex items-center justify-center shadow-lg shadow-pink-500/30 group-hover:shadow-pink-500/60 transition-shadow duration-500">
@@ -670,18 +717,25 @@ export default function LoginPage() {
         <div className="max-w-4xl mx-auto text-center pt-8">
           <p className="text-purple-300/40 text-sm">
             Giriş yaparak{" "}
-            <a href="#" className="text-purple-400/80 hover:text-purple-300 underline transition-colors">
+            <button
+              type="button"
+              onClick={() => setLegalModal("terms")}
+              className="text-purple-400/80 hover:text-purple-300 underline transition-colors"
+            >
               Kullanım Koşulları
-            </a>
-            'nı ve{" "}
-            <a href="#" className="text-purple-400/80 hover:text-purple-300 underline transition-colors">
+            </button>
+            &apos;nı ve{" "}
+            <button
+              type="button"
+              onClick={() => setLegalModal("privacy")}
+              className="text-purple-400/80 hover:text-purple-300 underline transition-colors"
+            >
               Gizlilik Politikası
-            </a>
-            'nı kabul etmiş olursunuz.
+            </button>
+            &apos;nı kabul etmiş olursunuz.
           </p>
         </div>
       </div>
-
 
       {/* Forgot Password Modal */}
       {isForgotModalOpen && (
@@ -731,6 +785,43 @@ export default function LoginPage() {
                 {forgotLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : "SIFIRLAMA LİNKİ GÖNDER"}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Legal Info Modal */}
+      {legalModal && (
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={() => setLegalModal(null)}
+        >
+          <div
+            className="bg-[#111111] border border-purple-500/20 rounded-2xl p-6 sm:p-8 max-w-lg w-full shadow-2xl relative space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              onClick={() => setLegalModal(null)}
+              className="absolute top-4 right-4 text-gray-500 hover:text-white transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <h3 className="text-xl font-bold text-white">
+              {legalModal === "terms" ? "Kullanım Koşulları" : "Gizlilik Politikası"}
+            </h3>
+            <p className="text-sm text-gray-300 leading-relaxed">
+              {legalModal === "terms"
+                ? "CineLog, izlediğiniz film, dizi ve animeleri takip etmeniz, puanlamanız ve arkadaşlarınızla paylaşmanız için geliştirilmiş bir sosyal takip platformudur. Platform üzerinde paylaştığınız inceleme ve yorumların topluluk kurallarına uygun olması beklenir."
+                : "CineLog yalnızca hesabınızı oluşturmak için gerekli olan kullanıcı adı, e-posta ve profil bilgilerini saklar. E-posta adresiniz diğer kullanıcılara gösterilmez; izleme listeniz yalnızca size özeldir ve şifreleriniz bcrypt ile güvenli şekilde şifrelenir."}
+            </p>
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => setLegalModal(null)}
+                className="px-5 py-2 bg-purple-500 hover:bg-purple-600 text-white rounded-lg text-sm font-medium transition-colors"
+              >
+                Anladım
+              </button>
+            </div>
           </div>
         </div>
       )}

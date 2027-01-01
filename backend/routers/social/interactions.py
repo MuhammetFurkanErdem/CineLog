@@ -2,8 +2,8 @@
 import logging
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import or_
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from database import get_db
@@ -21,25 +21,47 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _resolve_activity_type(film: Film) -> str:
+    if film.kisisel_yorum and film.kisisel_yorum.strip():
+        return "reviewed"
+    if film.izlendi:
+        return "watched"
+    if film.is_favorite:
+        return "favorited"
+    if film.kisisel_puan is not None:
+        return "rated"
+    return "watchlist"
+
+
 @router.get("/feed", response_model=List[FeedItem])
 async def get_social_feed(
-    limit: int = 20,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     source: str = "all",  # all, friends, me
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
     """
-    Son eklenen filmleri döndürür (sosyal akış).
-    source: 'all' = arkadaşlar + ben, 'friends' = sadece arkadaşlar, 'me' = sadece ben
+    Sosyal akışı beğeni ve yorum sayıları gömülü olarak döndürür (N+1 yok).
+    Yalnızca anlamlı aktiviteleri (izlenen, favorilenen, puanlanan veya yorumlanan) içerir;
+    boş veya salt izleme listesi kayıtları akışa düşmez.
     """
-    logger.debug("Feed request: user_id=%d source=%s limit=%d", user_id, source, limit)
+    logger.debug("Feed request: user_id=%d source=%s limit=%d offset=%d", user_id, source, limit, offset)
 
-    base_query = db.query(Film).options(joinedload(Film.user))
+    meaningful_filter = or_(
+        Film.izlendi == True,
+        Film.is_favorite == True,
+        Film.kisisel_puan.isnot(None),
+        (Film.kisisel_yorum.isnot(None) & (Film.kisisel_yorum != "")),
+    )
+
+    base_query = db.query(Film).options(joinedload(Film.user)).filter(meaningful_filter)
 
     if source == "me":
         films = (
             base_query.filter(Film.user_id == user_id)
             .order_by(Film.izlenme_tarihi.desc())
+            .offset(offset)
             .limit(limit)
             .all()
         )
@@ -65,14 +87,13 @@ async def get_social_feed(
             }
         )
 
-        logger.debug("Resolved %d friend IDs for user_id=%d", len(friend_ids), user_id)
-
         if not friend_ids:
             return []
 
         films = (
             base_query.filter(Film.user_id.in_(friend_ids))
             .order_by(Film.izlenme_tarihi.desc())
+            .offset(offset)
             .limit(limit)
             .all()
         )
@@ -102,11 +123,50 @@ async def get_social_feed(
         films = (
             base_query.filter(Film.user_id.in_(friend_ids))
             .order_by(Film.izlenme_tarihi.desc())
+            .offset(offset)
             .limit(limit)
             .all()
         )
 
-    return [{"user": film.user, "film": film} for film in films if film.user]
+    valid_films = [film for film in films if film.user]
+    if not valid_films:
+        return []
+
+    film_ids = [film.id for film in valid_films]
+
+    like_counts = dict(
+        db.query(ActivityLike.film_id, func.count(ActivityLike.id))
+        .filter(ActivityLike.film_id.in_(film_ids))
+        .group_by(ActivityLike.film_id)
+        .all()
+    )
+    comment_counts = dict(
+        db.query(ActivityComment.film_id, func.count(ActivityComment.id))
+        .filter(ActivityComment.film_id.in_(film_ids))
+        .group_by(ActivityComment.film_id)
+        .all()
+    )
+    my_liked_ids = {
+        row[0]
+        for row in db.query(ActivityLike.film_id)
+        .filter(
+            ActivityLike.film_id.in_(film_ids),
+            ActivityLike.user_id == user_id,
+        )
+        .all()
+    }
+
+    return [
+        {
+            "user": film.user,
+            "film": film,
+            "like_count": int(like_counts.get(film.id, 0)),
+            "comment_count": int(comment_counts.get(film.id, 0)),
+            "is_liked_by_me": film.id in my_liked_ids,
+            "activity_type": _resolve_activity_type(film),
+        }
+        for film in valid_films
+    ]
 
 
 # ==================== LIKE ENDPOINTS ====================
@@ -331,14 +391,11 @@ async def delete_comment(
     db: Session = Depends(get_db),
 ):
     """Yorumu siler (sadece yorum sahibi)."""
-    logger.debug("Delete comment request: user_id=%d comment_id=%d", user_id, comment_id)
-
     comment = (
         db.query(ActivityComment).filter(ActivityComment.id == comment_id).first()
     )
 
     if not comment:
-        logger.debug("Comment not found: comment_id=%d", comment_id)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Yorum bulunamadı",
@@ -359,5 +416,4 @@ async def delete_comment(
     db.delete(comment)
     db.commit()
 
-    logger.info("Comment deleted: comment_id=%d user_id=%d", comment_id, user_id)
     return {"message": "Yorum silindi"}

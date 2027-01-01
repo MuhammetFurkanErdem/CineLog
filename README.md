@@ -6,9 +6,9 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Vite](https://img.shields.io/badge/Vite-7-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
 
-**CineLog**, sinema, dizi ve anime tutkunları için geliştirilmiş tam kapsamlı (full-stack) bir **medya takip, inceleme, sosyal akış ve yapay zeka destekli öneri platformudur**.
+**CineLog**, sinema, dizi ve anime tutkunları için geliştirilmiş tam kapsamlı (full-stack) bir **medya takip, inceleme, sosyal akış ve kişiselleştirilmiş öneri platformudur**.
 
-Kullanıcılar izledikleri filmleri puanlayabilir, kişisel incelemeler yazabilir, favori ve izleme listeleri oluşturabilir, arkadaşlarıyla sinema uyum skorlarını karşılaştırabilir, sosyal akışta beğeni/yorum etkileşimine girebilir ve TF-IDF tabanlı içerik öneri motoruyla yeni yapımlar keşfedebilir.
+Kullanıcılar izledikleri film, dizi ve animeleri tek veritabanında takip edebilir, puanlayabilir, kişisel incelemeler yazabilir, favori ve izleme listeleri oluşturabilir, arkadaşlarıyla sinema uyum skorlarını karşılaştırabilir, sosyal akışta beğeni/yorum etkileşimine girebilir ve izleme geçmişine dayalı anlık TMDB önerileriyle yeni yapımlar keşfedebilir.
 
 **Canlı Demo:** [https://cinelog-beryl.vercel.app](https://cinelog-beryl.vercel.app)
 
@@ -19,25 +19,22 @@ Kullanıcılar izledikleri filmleri puanlayabilir, kişisel incelemeler yazabili
 ```mermaid
 flowchart LR
     FE["React 19 + Vite Frontend<br/>(Vercel)"]
-    AUTH["Centralized JWT Auth<br/>HTTPBearer + bcrypt (UTF-8)"]
+    AUTH["Centralized JWT Auth<br/>HTTPBearer + bcrypt (UTF-8) + Rate Limit"]
     API["FastAPI Routers<br/>(Vercel Fluid Compute)<br/>auth | movies | users | social | ai | external"]
     DB[("Neon PostgreSQL (Prod)<br/>SQLite (Dev / Test)")]
-    EXT["External APIs<br/>TMDB | TVMaze | Jikan"]
-    AI["TF-IDF + Cosine Similarity<br/>Recommender Engine"]
+    EXT["External APIs (Cached Proxy)<br/>TMDB | TVMaze | Jikan + AniList Fallback"]
 
     FE -- "HTTPS / JSON + Bearer JWT" --> AUTH
     AUTH --> API
     API --> DB
     API --> EXT
-    API --> AI
 ```
 
 ### Öne Çıkan Özellikler
-- **Kimlik Doğrulama:** E-posta/şifre kayıt & giriş (UTF-8 72-byte güvenli `bcrypt`), Google OAuth 2.0 hesap bağlama, şifre sıfırlama akışı ve merkezi `HTTPBearer` JWT doğrulama katmanı.
-- **Film & Medya Yönetimi:** TMDB arama/popüler/trend/detay/izleme platformları, kişisel puan/yorum/favori/izleme listesi (upsert) ve tür istatistikleri.
-- **Dizi & Anime Entegrasyonu:** TVMaze (oyuncu kadrosu & bölümler) ve Jikan / MyAnimeList (arama, en iyiler, detaylar).
-- **Sosyal Etkileşimler:** Karşılıklı arkadaşlık istekleri, Jaccard tabanlı sinema uyum skoru, sosyal aktivite akışı (`all` / `friends` / `me`), beğeni ve yorum CRUD.
-- **AI Öneri Motoru:** `scikit-learn` TF-IDF vektörleştirme ve kosinüs benzerliği ile film bazlı ve kişiselleştirilmiş öneriler.
+- **Kimlik Doğrulama & Güvenlik:** E-posta/şifre kayıt & giriş (UTF-8 72-byte güvenli `bcrypt`), Google OAuth 2.0 hesap bağlama, tek kullanımlık şifre sıfırlama akışı, 7 günlük JWT + `/refresh` ve IP bazlı hız sınırlama.
+- **Çoklu Medya Takibi (Film, Dizi, Anime):** TMDB (film detayları, benzer filmler, TR izleme platformları), TVMaze (popüler diziler, oyuncu kadrosu & bölümler) ve Jikan + otomatik AniList GraphQL yedeklemeli anime proxy'si; tüm medya türleri için kişisel puan, yorum, favori, izleme listesi ve önbellekli tür/süre istatistikleri.
+- **Sosyal Etkileşimler:** Karşılıklı arkadaşlık istekleri, Jaccard tabanlı sinema uyum skoru, toplu sorgulu (N+1'siz) sosyal aktivite akışı (`all` / `friends` / `me`), beğeni ve yorum CRUD, gizli e-posta ve özel izleme listesi koruması.
+- **Kişiselleştirilmiş Öneriler:** Kullanıcının en yüksek puan verdiği veya izlediği filmlere göre paralel TMDB benzer/öneri motoru (soğuk başlatma dostu, sıfır ağır ML bağımlılığı).
 
 ---
 
@@ -46,42 +43,45 @@ flowchart LR
 ```text
 CineLog/
 ├── .github/workflows/
-│   └── ci.yml                       # GitHub Actions (backend pytest + frontend build)
+│   └── ci.yml                       # GitHub Actions (backend pytest + frontend lint & build)
 ├── backend/
 │   ├── main.py                      # FastAPI uygulaması, lifespan, CORS ve güvenlik başlıkları
 │   ├── config.py                    # Pydantic Settings (DB, JWT, CORS, SMTP, TMDB)
-│   ├── database.py                  # SQLAlchemy engine & session yönetimi
-│   ├── models.py                    # User, Film, Friendship, ActivityLike, ActivityComment
-│   ├── schemas.py                   # Pydantic v2 istek/yanıt şemaları
+│   ├── database.py                  # SQLAlchemy engine, idempotent şema geçişleri & session
+│   ├── models.py                    # User, Film (movie/series/anime), Friendship, Like, Comment
+│   ├── schemas.py                   # Pydantic v2 istek/yanıt şemaları (UTC Z serileştirme)
 │   ├── dependencies/
 │   │   └── auth.py                  # Merkezi HTTPBearer get_current_user_id / get_current_user
 │   ├── utils/
 │   │   ├── security.py              # bcrypt (UTF-8 byte-safe) + JWT yardımcıları
+│   │   ├── rate_limit.py            # Hafif kayan pencere IP hız sınırlayıcı
 │   │   └── email_utils.py           # Şifre sıfırlama e-posta gönderimi
 │   ├── routers/
-│   │   ├── auth.py                  # Register, login, Google OAuth, password reset
-│   │   ├── movies.py                # TMDB proxy, kullanıcı film listesi, öneri
-│   │   ├── users.py                 # Profil, istatistikler, kullanıcı arama
+│   │   ├── auth.py                  # Register, login, refresh, Google OAuth, password reset
+│   │   ├── movies.py                # TMDB proxy, çoklu medya listesi, benzer filmler, türler
+│   │   ├── users.py                 # Profil, SQL istatistikleri, rozetler, gizlilik koruması
 │   │   ├── social/
 │   │   │   ├── __init__.py          # Birleşik /api/social router'ı
 │   │   │   ├── friends.py           # Arkadaşlık istekleri, durum ve uyum skoru
-│   │   │   └── interactions.py      # Sosyal akış, beğeni ve yorum endpoint'leri
-│   │   ├── ai.py                    # TF-IDF & Cosine Similarity öneri endpoint'leri
-│   │   └── external.py              # TVMaze & Jikan API endpoint'leri
-│   ├── tests/                       # Tamamen çevrimdışı pytest test paketi
+│   │   │   └── interactions.py      # Sosyal akış, toplu beğeni/yorum sayımı, yorum CRUD
+│   │   ├── ai.py                    # Gerçek zamanlı TMDB kişiselleştirilmiş öneri motoru
+│   │   └── external.py              # Önbellekli TVMaze & Jikan (+ AniList fallback) proxy'si
+│   ├── tests/                       # Tamamen çevrimdışı pytest test paketi (26 test)
 │   ├── requirements.txt             # Production Python bağımlılıkları (Vercel)
 │   ├── requirements-dev.txt         # Test / geliştirme bağımlılıkları
 │   ├── .python-version              # Vercel Python 3.12 runtime sabitlemesi
 │   └── vercel.json                  # Vercel Fluid Compute FastAPI yapılandırması
 ├── frontend/
 │   ├── public/
-│   │   └── _redirects               # SPA fallback yönlendirmesi
+│   │   ├── _redirects               # SPA fallback yönlendirmesi
+│   │   ├── placeholder-movie.svg    # Poster yedek görseli
+│   │   └── default-avatar.svg       # Avatar yedek görseli
 │   ├── src/
 │   │   ├── App.tsx                  # GoogleOAuthProvider + RouterProvider
 │   │   ├── config.ts                # Ortam bazlı API URL yapılandırması
-│   │   ├── hooks/                   # useAuth, useProfile vb. özel React hook'ları
-│   │   ├── utils/                   # api.ts (Axios istemcisi & servisler), routes, storage
-│   │   └── components/              # Sayfalar ve UI bileşenleri
+│   │   ├── hooks/                   # useAuth, useProfile özel React hook'ları
+│   │   ├── utils/                   # api.ts (Axios istemcisi & servisler), routes
+│   │   └── components/              # Sayfalar, ortak bileşenler ve UI öğeleri
 │   └── package.json                 # React 19, Vite 7, Tailwind CSS, Radix UI
 └── vercel.json                      # Vercel SPA & /api rewrite yapılandırması
 ```
@@ -161,12 +161,12 @@ Frontend varsayılan olarak `http://localhost:5173` adresinde çalışır.
 | Modül | Prefix | Başlıca Endpoint'ler |
 | :--- | :--- | :--- |
 | **Health** | `/` | `GET /`, `GET /health` |
-| **Auth** | `/api/auth` | `POST /register`, `POST /login`, `POST /google`, `GET /me`, `POST /logout`, `GET /check-username/{username}`, `GET /check-email/{email}`, `POST /forgot-password`, `POST /reset-password` |
-| **Movies** | `/api/movies` | `GET /search`, `GET /popular`, `GET /trending`, `GET /tmdb/{tmdb_id}`, `GET /tmdb/{tmdb_id}/reviews`, `POST /add`, `GET /my-list`, `PUT /{film_id}`, `DELETE /{film_id}`, `GET /recommend/random`, `GET /my-genres` |
+| **Auth** | `/api/auth` | `POST /register`, `POST /login`, `POST /refresh`, `POST /google`, `GET /me`, `POST /logout`, `GET /check-username/{username}`, `GET /check-email/{email}`, `POST /forgot-password`, `POST /reset-password` |
+| **Movies** | `/api/movies` | `GET /search`, `GET /popular`, `GET /trending`, `GET /tmdb/{tmdb_id}`, `GET /tmdb/{tmdb_id}/similar`, `GET /tmdb/{tmdb_id}/reviews`, `POST /add`, `GET /my-list`, `PUT /{film_id}`, `DELETE /{film_id}`, `GET /recommend/random`, `GET /my-genres` |
 | **Users** | `/api/users` | `GET /me`, `PUT /me`, `GET /me/stats`, `GET /search/{username}`, `GET /{user_id}`, `GET /{user_id}/stats`, `GET /{user_id}/films`, `GET /{user_id}/reviews` |
 | **Social** | `/api/social` | `POST /friends/request`, `GET /friends/requests`, `PUT /friends/requests/{id}`, `GET /friends`, `GET /friends/status/{target_user_id}`, `DELETE /friends/{friend_id}`, `GET /compatibility/{friend_id}`, `GET /feed`, `POST /activity/{film_id}/like`, `DELETE /activity/{film_id}/like`, `GET /activity/{film_id}/interactions`, `POST /activity/{film_id}/comment`, `PUT /activity/comment/{comment_id}`, `DELETE /activity/comment/{comment_id}` |
 | **AI** | `/api/ai` | `GET /recommendations/user/personalized`, `GET /recommendations/{movie_id}`, `POST /retrain` |
-| **External** | `/api/external` | `GET /tv/search`, `GET /tv/{show_id}`, `GET /anime/search`, `GET /anime/top`, `GET /anime/{anime_id}` |
+| **External** | `/api/external` | `GET /tv/popular`, `GET /tv/search`, `GET /tv/{show_id}`, `GET /anime/search`, `GET /anime/top`, `GET /anime/{anime_id}/full`, `GET /anime/{anime_id}` |
 
 ---
 
@@ -180,14 +180,15 @@ cd backend
 ENVIRONMENT=test DATABASE_URL=sqlite:///./test.db SECRET_KEY=local-test-secret TMDB_API_KEY="" pytest -v
 ```
 
-### Frontend Production Build
+### Frontend Lint & Production Build
 
 ```bash
 cd frontend
+npm run lint
 npm run build
 ```
 
 ### GitHub Actions CI
 `.github/workflows/ci.yml` her `main` push ve pull request'te iki işi paralel olarak çalıştırır:
 1. **`backend-tests`**: Python 3.12 üzerinde `pip install -r requirements-dev.txt` ve çevrimdışı `pytest -v`.
-2. **`frontend-build`**: Node 22 üzerinde `npm ci` ve `npm run build`.
+2. **`frontend-build`**: Node 22 üzerinde `npm ci`, `npm run lint` ve `npm run build`.

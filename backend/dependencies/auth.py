@@ -44,6 +44,19 @@ async def get_current_user_id(
     return user_id
 
 
+async def get_optional_current_user_id(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+) -> Optional[int]:
+    """Geçerli Bearer token varsa kullanıcı ID'sini, yoksa None döndürür (gizlilik kontrolleri için)."""
+    if (
+        credentials is None
+        or credentials.scheme.lower() != "bearer"
+        or not credentials.credentials
+    ):
+        return None
+    return verify_token(credentials.credentials)
+
+
 async def get_current_user(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),

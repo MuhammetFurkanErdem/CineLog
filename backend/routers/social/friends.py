@@ -14,7 +14,7 @@ from schemas import (
     FriendshipResponse,
     FriendshipUpdate,
     FriendshipWithUser,
-    UserResponse,
+    UserPublicResponse,
 )
 
 router = APIRouter()
@@ -26,9 +26,7 @@ async def send_friend_request(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    """
-    Arkadaşlık isteği gönderir.
-    """
+    """Arkadaşlık isteği gönderir."""
     if user_id == friend_data.friend_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -91,10 +89,7 @@ async def get_friend_requests(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    """
-    Kullanıcıya gelen arkadaşlık isteklerini döndürür.
-    İsteği gönderen kullanıcı bilgileriyle birlikte (N+1 olmadan eager-load).
-    """
+    """Kullanıcıya gelen arkadaşlık isteklerini döndürür (e-posta gizli, N+1 yok)."""
     requests = (
         db.query(Friendship)
         .options(joinedload(Friendship.user))
@@ -126,11 +121,7 @@ async def respond_to_friend_request(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    """
-    Arkadaşlık isteğini kabul eder veya reddeder.
-    MUTUAL FRIENDSHIP: Kabul edilince çift yönlü arkadaşlık oluşur.
-    Reddedilince kayıt silinir, böylece tekrar istek gönderilebilir.
-    """
+    """Arkadaşlık isteğini kabul eder (çift yönlü) veya reddeder."""
     friendship = (
         db.query(Friendship)
         .filter(
@@ -178,14 +169,12 @@ async def respond_to_friend_request(
     return friendship
 
 
-@router.get("/friends", response_model=List[UserResponse])
+@router.get("/friends", response_model=List[UserPublicResponse])
 async def get_following(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    """
-    Kullanıcının kabul edilmiş arkadaş bağlantılarını döndürür.
-    """
+    """Kullanıcının kabul edilmiş arkadaş bağlantılarını döndürür (e-posta gizli)."""
     following_ids = [
         row[0]
         for row in db.query(Friendship.friend_id)
@@ -219,9 +208,7 @@ async def get_friendship_status(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    """
-    Belirli bir kullanıcıyla arkadaşlık durumunu kontrol eder.
-    """
+    """Belirli bir kullanıcıyla arkadaşlık durumunu kontrol eder."""
     my_request = (
         db.query(Friendship)
         .filter(
@@ -252,6 +239,7 @@ async def get_friendship_status(
         "isFriend": is_friend,
         "hasPendingSent": has_pending_sent,
         "hasPendingReceived": has_pending_received,
+        "pendingRequestId": their_request.id if has_pending_received else None,
     }
 
 
@@ -261,9 +249,7 @@ async def unfollow_user(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    """
-    Arkadaşlıktan çıkar (MUTUAL FRIENDSHIP - her iki yönden de ilişki kaldırılır).
-    """
+    """Arkadaşlıktan çıkar (her iki yönden de ilişki kaldırılır)."""
     friendships = (
         db.query(Friendship)
         .filter(
@@ -302,10 +288,7 @@ async def get_compatibility_score(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    """
-    İki kullanıcı arasındaki uyum skorunu hesaplar.
-    Ortak izlenen filmlerin yüzdesini döndürür.
-    """
+    """İki kullanıcı arasındaki uyum skorunu izlenen/favori içerikler üzerinden hesaplar."""
     friend = db.query(User).filter(User.id == friend_id).first()
     if not friend:
         raise HTTPException(
@@ -313,21 +296,33 @@ async def get_compatibility_score(
             detail="Kullanıcı bulunamadı",
         )
 
-    user_films = db.query(Film).filter(Film.user_id == user_id).all()
-    friend_films = db.query(Film).filter(Film.user_id == friend_id).all()
+    user_films = (
+        db.query(Film)
+        .filter(
+            Film.user_id == user_id,
+            or_(Film.izlendi == True, Film.is_favorite == True, Film.kisisel_puan.isnot(None)),
+        )
+        .all()
+    )
+    friend_films = (
+        db.query(Film)
+        .filter(
+            Film.user_id == friend_id,
+            or_(Film.izlendi == True, Film.is_favorite == True, Film.kisisel_puan.isnot(None)),
+        )
+        .all()
+    )
 
-    user_tmdb_ids = {film.tmdb_id for film in user_films}
-    friend_tmdb_ids = {film.tmdb_id for film in friend_films}
+    user_keys = {(film.media_type or "movie", film.tmdb_id) for film in user_films}
+    friend_keys = {(film.media_type or "movie", film.tmdb_id) for film in friend_films}
 
-    common_films = user_tmdb_ids.intersection(friend_tmdb_ids)
-    total_unique_films = len(user_tmdb_ids.union(friend_tmdb_ids))
+    common_films = user_keys.intersection(friend_keys)
+    total_unique = len(user_keys.union(friend_keys))
 
-    if total_unique_films == 0:
+    if total_unique == 0:
         compatibility_percentage = 0.0
     else:
-        compatibility_percentage = round(
-            (len(common_films) / total_unique_films) * 100, 2
-        )
+        compatibility_percentage = round((len(common_films) / total_unique) * 100, 2)
 
     return {
         "user1_id": user_id,

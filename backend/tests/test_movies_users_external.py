@@ -282,16 +282,199 @@ def test_config_cors_origins_includes_vercel_and_env_merge():
     assert origins.count("https://cinelog-beryl.vercel.app") == 1
 
 
-def test_ai_training_skips_network_in_test_environment(monkeypatch):
-    """Test ortamında veya TMDB key yokken fetch_tmdb_movies_for_training ve ensure_model_trained ağ çağrısı yapmamalıdır."""
-    import asyncio
-    from routers import ai as ai_router
+def test_ai_recommendations_skip_network_in_test_environment(
+    client, create_user, auth_headers, monkeypatch
+):
+    """Test ortamında veya TMDB key yokken /api/ai/recommendations ağ çağrısı yapmamalıdır."""
+    alice = create_user(username="alice", email="alice@example.com")
 
     def _forbid_network(*args, **kwargs):
         raise AssertionError("Network call must not happen in test environment")
 
     monkeypatch.setattr("routers.ai.httpx.AsyncClient", _forbid_network)
-    movies = asyncio.run(ai_router.fetch_tmdb_movies_for_training(limit=10))
-    assert movies == []
-    assert asyncio.run(ai_router.ensure_model_trained()) is False
+    resp = client.get(
+        "/api/ai/recommendations/user/personalized",
+        headers=auth_headers(alice),
+    )
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
+def test_public_endpoints_hide_email_and_private_watchlist(
+    client, create_user, create_film, auth_headers
+):
+    """Public profil/arama e-posta sızdırmamalı ve başkasının özel watchlist'i dönmemelidir."""
+    alice = create_user(username="alice_priv", email="secret_alice@example.com")
+    bob = create_user(username="bob_priv", email="secret_bob@example.com")
+
+    create_film(alice, tmdb_id=10, title="Watched Public", izlendi=True, is_watchlist=False)
+    create_film(
+        alice,
+        tmdb_id=20,
+        title="Secret Watchlist",
+        izlendi=False,
+        is_favorite=False,
+        is_watchlist=True,
+        kisisel_puan=None,
+        kisisel_yorum=None,
+    )
+
+    # Public profil ve arama e-posta içermemeli
+    pub_profile = client.get(f"/api/users/{alice.id}")
+    assert pub_profile.status_code == 200
+    assert "email" not in pub_profile.json()
+
+    search_res = client.get("/api/users/search/alice_priv")
+    assert search_res.status_code == 200
+    assert "email" not in search_res.json()[0]
+
+    # Kendi profili e-posta ve tüm filmleri görmeli
+    me_res = client.get("/api/users/me", headers=auth_headers(alice))
+    assert me_res.status_code == 200
+    assert me_res.json()["email"] == "secret_alice@example.com"
+
+    own_films = client.get(f"/api/users/{alice.id}/films", headers=auth_headers(alice))
+    assert len(own_films.json()) == 2
+
+    # Yabancı kullanıcı sadece izlenenleri görmeli, watchlist sızmamalı
+    stranger_films = client.get(f"/api/users/{alice.id}/films", headers=auth_headers(bob))
+    assert stranger_films.status_code == 200
+    assert [f["title"] for f in stranger_films.json()] == ["Watched Public"]
+
+
+def test_profile_update_persists_display_name_bio_picture_and_30char_username(
+    client, create_user, auth_headers
+):
+    """PUT /api/users/me display_name, bio, picture ve 30 karaktere kadar username saklamalıdır."""
+    alice = create_user(username="alice_upd", email="alice_upd@example.com")
+    long_username = "a" * 28
+
+    resp = client.put(
+        "/api/users/me",
+        json={
+            "username": long_username,
+            "display_name": "Alice Cinephile",
+            "bio": "Sci-fi & anime lover",
+            "picture": "https://example.com/avatar.png",
+        },
+        headers=auth_headers(alice),
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["username"] == long_username
+    assert data["display_name"] == "Alice Cinephile"
+    assert data["bio"] == "Sci-fi & anime lover"
+    assert data["picture"] == "https://example.com/avatar.png"
+
+
+def test_multi_media_persistence_cached_genres_and_utc_timestamps(
+    client, create_user, auth_headers
+):
+    """Dizi ve anime Neon/DB'ye media_type ile kaydedilmeli, türler TMDB çağrısı olmadan sayılmalı ve tarih Z ile bitmelidir."""
+    alice = create_user(username="multi_user", email="multi@example.com")
+
+    # Film, dizi ve anime ekle (aynı numeric tmdb_id=100 bile media_type farklı olduğundan çakışmamalı!)
+    for payload in [
+        {
+            "tmdb_id": 100,
+            "media_type": "movie",
+            "title": "Inception",
+            "genres": ["Bilim-Kurgu", "Aksiyon"],
+            "runtime_minutes": 148,
+            "kisisel_puan": 9.0,
+            "izlendi": True,
+        },
+        {
+            "tmdb_id": 100,
+            "media_type": "series",
+            "title": "Breaking Bad",
+            "genres": ["Drama", "Suç"],
+            "runtime_minutes": 60,
+            "kisisel_puan": 9.5,
+            "izlendi": True,
+        },
+        {
+            "tmdb_id": 100,
+            "media_type": "anime",
+            "title": "Naruto",
+            "genres": ["Aksiyon", "Macera"],
+            "runtime_minutes": 24,
+            "izlendi": True,
+        },
+    ]:
+        r = client.post("/api/movies/add", json=payload, headers=auth_headers(alice))
+        assert r.status_code == 200
+        assert r.json()["izlenme_tarihi"].endswith("Z")
+
+    stats = client.get("/api/users/me/stats", headers=auth_headers(alice)).json()
+    assert stats["total_movies"] == 1
+    assert stats["total_series"] == 1
+    assert stats["total_animes"] == 1
+    assert stats["total_watch_time"] == 148 + 60 + 24
+
+    # Önbellekli türler TMDB API key olmadan anında hesaplanmalı
+    genres = client.get("/api/movies/my-genres", headers=auth_headers(alice))
+    assert genres.status_code == 200
+    genre_map = {g["name"]: g["count"] for g in genres.json()["genres"]}
+    assert genre_map["Aksiyon"] == 2
+    assert genre_map["Drama"] == 1
+
+    # Feed gömülü like/comment sayaçlarını içermeli
+    feed = client.get("/api/social/feed?source=me", headers=auth_headers(alice))
+    assert feed.status_code == 200
+    assert len(feed.json()) == 3
+    assert "like_count" in feed.json()[0]
+    assert "comment_count" in feed.json()[0]
+    assert "is_liked_by_me" in feed.json()[0]
+
+
+def test_reset_password_token_is_single_use(client, create_user, make_token):
+    """Şifre değiştirildikten sonra aynı reset token tekrar kullanıldığında 400 dönmelidir."""
+    user = create_user(username="reset_once", email="reset_once@example.com", password="OldPassword1")
+    token = make_token(
+        user.id,
+        extra={"type": "reset_password", "pwh": user.password_hash[-12:]},
+    )
+
+    first = client.post(
+        "/api/auth/reset-password",
+        json={"token": token, "new_password": "NewPassword1"},
+    )
+    assert first.status_code == 200
+
+    replay = client.post(
+        "/api/auth/reset-password",
+        json={"token": token, "new_password": "AnotherPass1"},
+    )
+    assert replay.status_code == 400
+
+
+def test_external_anime_top_falls_back_to_anilist_when_jikan_fails(client, monkeypatch):
+    """Jikan zaman aşımına uğradığında /api/external/anime/top otomatik olarak AniList'e dönmelidir."""
+    from routers import external as ext_router
+
+    ext_router._cache.clear()
+
+    class FailingJikanClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url, params=None):
+            raise httpx.TimeoutException("Jikan timed out")
+
+    async def fake_anilist_list(search, limit):
+        return [{"mal_id": 20, "title": "Naruto", "score": 8.0}]
+
+    monkeypatch.setattr("routers.external.httpx.AsyncClient", FailingJikanClient)
+    monkeypatch.setattr("routers.external._anilist_list", fake_anilist_list)
+
+    resp = client.get("/api/external/anime/top?limit=5")
+    assert resp.status_code == 200
+    assert resp.json()[0]["title"] == "Naruto"
 
