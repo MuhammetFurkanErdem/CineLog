@@ -20,8 +20,8 @@ Kullanıcılar izledikleri filmleri puanlayabilir, kişisel incelemeler yazabili
 flowchart LR
     FE["React 19 + Vite Frontend<br/>(Vercel)"]
     AUTH["Centralized JWT Auth<br/>HTTPBearer + bcrypt (UTF-8)"]
-    API["FastAPI Routers<br/>(Railway)<br/>auth | movies | users | social | ai | external"]
-    DB[("PostgreSQL (Prod)<br/>SQLite (Dev / Test)")]
+    API["FastAPI Routers<br/>(Vercel Fluid Compute)<br/>auth | movies | users | social | ai | external"]
+    DB[("Neon PostgreSQL (Prod)<br/>SQLite (Dev / Test)")]
     EXT["External APIs<br/>TMDB | TVMaze | Jikan"]
     AI["TF-IDF + Cosine Similarity<br/>Recommender Engine"]
 
@@ -69,10 +69,10 @@ CineLog/
 │   │   ├── ai.py                    # TF-IDF & Cosine Similarity öneri endpoint'leri
 │   │   └── external.py              # TVMaze & Jikan API endpoint'leri
 │   ├── tests/                       # Tamamen çevrimdışı pytest test paketi
-│   ├── requirements.txt             # Production Python bağımlılıkları (Railway)
+│   ├── requirements.txt             # Production Python bağımlılıkları (Vercel)
 │   ├── requirements-dev.txt         # Test / geliştirme bağımlılıkları
-│   ├── Procfile                     # Railway process tanımı
-│   └── railway.json                 # Railway deploy yapılandırması
+│   ├── .python-version              # Vercel Python 3.12 runtime sabitlemesi
+│   └── vercel.json                  # Vercel Fluid Compute FastAPI yapılandırması
 ├── frontend/
 │   ├── public/
 │   │   └── _redirects               # SPA fallback yönlendirmesi

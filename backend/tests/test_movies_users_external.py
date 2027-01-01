@@ -268,7 +268,7 @@ def test_external_anime_top_route_order_regression(client, monkeypatch):
 
 
 def test_config_cors_origins_includes_vercel_and_env_merge():
-    """config.py canlı Vercel domainlerini içermeli ve CORS_ORIGINS env değerlerini birleştirmelidir."""
+    """config.py canlı Vercel domainlerini içermeli, süresi dolmuş domaini içermemeli ve CORS_ORIGINS env değerlerini birleştirmelidir."""
     cfg = Settings(
         CORS_ORIGINS="https://custom.example.com, https://cinelog-beryl.vercel.app",
     )
@@ -277,12 +277,13 @@ def test_config_cors_origins_includes_vercel_and_env_merge():
     assert "https://cinelog-furkan-erdems-projects.vercel.app" in origins
     assert "https://cinelog-git-main-furkan-erdems-projects.vercel.app" in origins
     assert "https://custom.example.com" in origins
+    assert not any("furkanerdem.me" in origin for origin in origins)
     # Tekrarlanan adres iki kez eklenmemeli
     assert origins.count("https://cinelog-beryl.vercel.app") == 1
 
 
 def test_ai_training_skips_network_in_test_environment(monkeypatch):
-    """Test ortamında veya TMDB key yokken fetch_tmdb_movies_for_training hiç ağ çağrısı yapmamalıdır."""
+    """Test ortamında veya TMDB key yokken fetch_tmdb_movies_for_training ve ensure_model_trained ağ çağrısı yapmamalıdır."""
     import asyncio
     from routers import ai as ai_router
 
@@ -292,4 +293,5 @@ def test_ai_training_skips_network_in_test_environment(monkeypatch):
     monkeypatch.setattr("routers.ai.httpx.AsyncClient", _forbid_network)
     movies = asyncio.run(ai_router.fetch_tmdb_movies_for_training(limit=10))
     assert movies == []
+    assert asyncio.run(ai_router.ensure_model_trained()) is False
 

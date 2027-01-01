@@ -2,6 +2,7 @@
 AI Recommendation Router
 Content-Based Filtering using TF-IDF and Cosine Similarity
 """
+import asyncio
 import logging
 from typing import List
 
@@ -20,11 +21,12 @@ from models import Film
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# Global variables to store the trained model
+# Global variables to store the trained model (warm across Fluid Compute requests)
 tfidf_matrix = None
 tfidf_vectorizer = None
 movie_indices: dict[int, int] = {}
 movie_data: list[dict] = []
+_train_lock = asyncio.Lock()
 
 
 async def fetch_tmdb_movies_for_training(limit: int = 100) -> list[dict]:
@@ -115,12 +117,22 @@ def train_recommendation_model(movies_data: list):
 
 
 async def startup_train_model():
-    """
-    Uygulama başlangıcında (main.py lifespan üzerinden) modeli eğitir.
-    """
+    """Modeli TMDB verileriyle eğitir (isteğe bağlı manuel/başlangıç çağrısı için)."""
     logger.info("Initializing AI Recommendation Model...")
     movies = await fetch_tmdb_movies_for_training(limit=200)
     train_recommendation_model(movies)
+
+
+async def ensure_model_trained() -> bool:
+    """Model henüz eğitilmediyse ilk AI isteğinde bir kez (lazy-load) eğitir."""
+    if tfidf_matrix is not None and movie_data:
+        return True
+
+    async with _train_lock:
+        if tfidf_matrix is not None and movie_data:
+            return True
+        await startup_train_model()
+        return tfidf_matrix is not None and bool(movie_data)
 
 
 @router.get("/recommendations/user/personalized", response_model=List[dict])
@@ -132,7 +144,7 @@ async def get_personalized_recommendations(
     """
     Kullanıcının izlediği filmlere göre kişiselleştirilmiş öneriler.
     """
-    if tfidf_matrix is None or not movie_data:
+    if not await ensure_model_trained():
         raise HTTPException(
             status_code=503,
             detail="Recommendation model not ready. Please try again later.",
@@ -213,7 +225,7 @@ async def get_movie_recommendations(
     """
     Belirli bir filme benzer filmleri önerir (Content-Based Filtering).
     """
-    if tfidf_matrix is None or not movie_data:
+    if not await ensure_model_trained():
         raise HTTPException(
             status_code=503,
             detail="Recommendation model not ready. Please try again later.",

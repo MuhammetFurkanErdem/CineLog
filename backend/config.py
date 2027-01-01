@@ -1,5 +1,6 @@
 from functools import lru_cache
 import json
+import os
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,13 +14,6 @@ DEFAULT_CORS_ORIGINS: list[str] = [
     "http://127.0.0.1:5173",
     "http://127.0.0.1:5174",
     "http://127.0.0.1:5175",
-    # Production domains
-    "https://furkanerdem.me",
-    "https://www.furkanerdem.me",
-    "http://furkanerdem.me",
-    "http://www.furkanerdem.me",
-    "https://cinelog.furkanerdem.me",
-    "https://www.cinelog.furkanerdem.me",
     # Vercel (production & preview deployments)
     "https://cinelog.vercel.app",
     "https://cine-log.vercel.app",
@@ -34,15 +28,18 @@ DEFAULT_CORS_ORIGINS: list[str] = [
 class Settings(BaseSettings):
     """Uygulama ayarları - ortam değişkenleri ve .env dosyasından yüklenir"""
 
-    # Database - Production'da PostgreSQL, development'ta SQLite
+    # Database - Production'da Neon PostgreSQL, development'ta SQLite
     database_url: str = "sqlite:///./cinelog.db"
 
     @property
     def processed_database_url(self) -> str:
-        """PostgreSQL URL düzeltmesi (Railway/Heroku için)"""
-        if self.database_url.startswith("postgres://"):
-            return self.database_url.replace("postgres://", "postgresql://", 1)
-        return self.database_url
+        """PostgreSQL/Neon URL düzeltmesi (postgres:// -> postgresql:// ve POSTGRES_URL fallback)."""
+        raw_url = self.database_url
+        if raw_url == "sqlite:///./cinelog.db":
+            raw_url = os.getenv("POSTGRES_URL") or raw_url
+        if raw_url.startswith("postgres://"):
+            return raw_url.replace("postgres://", "postgresql://", 1)
+        return raw_url
 
     # JWT ayarları
     secret_key: str = DEFAULT_SECRET_KEY
@@ -86,7 +83,7 @@ class Settings(BaseSettings):
     smtp_port: int = 587
     smtp_username: str = ""
     smtp_password: str = ""
-    frontend_url: str = "http://localhost:5173"
+    frontend_url: str = "https://cinelog-beryl.vercel.app"
 
     # Environment
     environment: str = "development"

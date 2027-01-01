@@ -1,20 +1,30 @@
+import os
+
 from sqlalchemy import create_engine
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.pool import NullPool
+
 from config import get_settings
 
 settings = get_settings()
 
-# Production'da processed_database_url kullan (PostgreSQL URL düzeltmesi)
+# Production'da Neon PostgreSQL URL düzeltmesini kullan
 database_url = settings.processed_database_url
+is_sqlite = database_url.startswith("sqlite")
+is_serverless = bool(os.getenv("VERCEL"))
 
-# Veritabanı motoru oluştur
-engine = create_engine(
-    database_url,
-    connect_args={"check_same_thread": False} if "sqlite" in database_url else {},
-    pool_pre_ping=True,  # PostgreSQL için connection check
-    pool_recycle=3600,   # PostgreSQL için connection recycle
-)
+engine_kwargs: dict = {}
+if is_sqlite:
+    engine_kwargs["connect_args"] = {"check_same_thread": False}
+elif is_serverless:
+    # Vercel Serverless + Neon PgBouncer (-pooler) üzerinde NullPool kullanılır:
+    # boşta kalan bağlantılar Neon'u gereksiz uyanık tutmaz ve scale-to-zero sonrası bayat bağlantı oluşmaz.
+    engine_kwargs["poolclass"] = NullPool
+else:
+    engine_kwargs["pool_pre_ping"] = True
+    engine_kwargs["pool_recycle"] = 300
+
+engine = create_engine(database_url, **engine_kwargs)
 
 # Session factory
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -37,8 +47,9 @@ def get_db():
 
 def init_db():
     """
-    Veritabanı tablolarını oluşturur.
-    Uygulama başlangıcında çağrılmalıdır.
+    Veritabanı tablolarını oluşturur (idempotent).
+    Uygulama başlangıcında çağrılır.
     """
-    from models import User, Film, Friendship, ActivityLike, ActivityComment  # Import burada circular import önlemek için
+    from models import ActivityComment, ActivityLike, Film, Friendship, User  # noqa: F401
+
     Base.metadata.create_all(bind=engine)

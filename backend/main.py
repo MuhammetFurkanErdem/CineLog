@@ -17,7 +17,10 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Uygulama yaşam döngüsü: veritabanı başlatma, güvenlik kontrolü ve AI modeli eğitimi."""
+    """
+    Uygulama yaşam döngüsü: güvenlik kontrolü ve veritabanı tablolarının hazırlanması.
+    AI öneri modeli soğuk başlangıcı geciktirmemek için ilk /api/ai/* isteğinde lazy-load edilir.
+    """
     current_settings = get_settings()
     if current_settings.is_production and (
         not current_settings.secret_key
@@ -30,9 +33,6 @@ async def lifespan(app: FastAPI):
 
     init_db()
     logger.info("Veritabanı başlatıldı")
-
-    # AI Recommendation Model'i eğit (test ortamında veya TMDB key yoksa ağ çağrısı yapmaz)
-    await ai.startup_train_model()
 
     yield
 
@@ -66,6 +66,7 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
+    allow_origin_regex=r"^https://cinelog-[a-z0-9-]+-furkan-erdems-projects\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allow_headers=[
