@@ -1,77 +1,93 @@
 """
-Security utilities for password hashing and verification
+Security utilities for password hashing, verification, and JWT token management.
 """
-from passlib.context import CryptContext
-from jose import JWTError, jwt
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
-from config import get_settings
 
-settings = get_settings()
+from jose import JWTError, jwt
+from passlib.context import CryptContext
+
+from config import get_settings
 
 # Password hashing context
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-# JWT settings
-SECRET_KEY = settings.secret_key  # config.py'den geliyor
-ALGORITHM = settings.algorithm
-ACCESS_TOKEN_EXPIRE_MINUTES = settings.access_token_expire_minutes
+_BCRYPT_MAX_BYTES = 72
+
+
+def _truncate_password_bytes(password: str) -> bytes:
+    """bcrypt 72-byte limitine uygun olarak UTF-8 byte bazlı kırpma yapar."""
+    return password.encode("utf-8")[:_BCRYPT_MAX_BYTES]
 
 
 def hash_password(password: str) -> str:
-    """Şifreyi hash'ler
-    bcrypt 72 byte limiti olduğu için truncate edilir
-    """
-    # bcrypt 72 byte limiti var, truncate et
-    truncated_password = password[:72] if len(password.encode('utf-8')) > 72 else password
-    return pwd_context.hash(truncated_password)
+    """Şifreyi bcrypt ile hash'ler (UTF-8 72-byte güvenli kırpma)."""
+    return pwd_context.hash(_truncate_password_bytes(password))
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Şifre doğrulama"""
-    # bcrypt 72 byte limiti var, truncate et
-    truncated_password = plain_password[:72] if len(plain_password.encode('utf-8')) > 72 else plain_password
-    return pwd_context.verify(truncated_password, hashed_password)
+    """Düz metin şifreyi kayıtlı hash ile doğrular."""
+    return pwd_context.verify(_truncate_password_bytes(plain_password), hashed_password)
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
-    """JWT access token oluşturur"""
+    """Merkezi JWT access token oluşturucu."""
+    settings = get_settings()
     to_encode = data.copy()
-    
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+
+    if expires_delta is not None:
+        expire = datetime.now(timezone.utc) + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    
+        expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
+
     to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
+    return jwt.encode(to_encode, settings.secret_key, algorithm=settings.algorithm)
 
 
 def decode_access_token(token: str) -> Optional[dict]:
-    """JWT token'ı decode eder"""
+    """JWT token'ı doğrular ve payload dict'ini döndürür; geçersizse None döner."""
+    settings = get_settings()
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        return payload
+        return jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
     except JWTError:
+        return None
+
+
+def verify_token(token: str) -> Optional[int]:
+    """JWT access token'ı doğrular ve kullanıcı ID'sini güvenli biçimde int olarak döndürür."""
+    payload = decode_access_token(token)
+    if not payload:
+        return None
+
+    # Şifre sıfırlama token'ları normal access token olarak kullanılamaz
+    if payload.get("type") == "reset_password":
+        return None
+
+    sub = payload.get("sub")
+    if sub is None or isinstance(sub, bool):
+        return None
+
+    try:
+        return int(sub)
+    except (TypeError, ValueError):
         return None
 
 
 def validate_password_strength(password: str) -> tuple[bool, str]:
     """
-    Şifre gücünü kontrol eder
+    Şifre gücünü kontrol eder.
     Returns: (is_valid, message)
     """
     if len(password) < 8:
         return False, "Şifre en az 8 karakter olmalıdır"
-    
+
     if not any(c.isupper() for c in password):
         return False, "Şifre en az bir büyük harf içermelidir"
-    
+
     if not any(c.islower() for c in password):
         return False, "Şifre en az bir küçük harf içermelidir"
-    
+
     if not any(c.isdigit() for c in password):
         return False, "Şifre en az bir rakam içermelidir"
-    
+
     return True, "Şifre uygun"

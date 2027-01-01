@@ -47,6 +47,12 @@ ENV/
 # OS
 .DS_Store
 Thumbs.db
+desktop.ini
+
+# Pytest / Coverage
+.pytest_cache/
+.coverage
+htmlcov/
 
 # Logs
 *.log

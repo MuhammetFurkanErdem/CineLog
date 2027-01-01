@@ -1,42 +1,81 @@
+from contextlib import asynccontextmanager
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
-from config import get_settings
-from database import init_db
 
-# Router'ları import et
-from routers import auth, movies, users, social, ai, external
+from config import DEFAULT_SECRET_KEY, get_settings
+from database import init_db
+from routers import ai, auth, external, movies, social, users
+
+logger = logging.getLogger(__name__)
 
 # Ayarları yükle
 settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Uygulama yaşam döngüsü: veritabanı başlatma, güvenlik kontrolü ve AI modeli eğitimi."""
+    current_settings = get_settings()
+    if current_settings.is_production and (
+        not current_settings.secret_key
+        or current_settings.secret_key == DEFAULT_SECRET_KEY
+    ):
+        logger.warning(
+            "Production ortamında varsayılan SECRET_KEY kullanılıyor! "
+            "Lütfen güçlü ve benzersiz bir SECRET_KEY ortam değişkeni tanımlayın."
+        )
+
+    init_db()
+    logger.info("Veritabanı başlatıldı")
+
+    # AI Recommendation Model'i eğit (test ortamında veya TMDB key yoksa ağ çağrısı yapmaz)
+    await ai.startup_train_model()
+
+    yield
+
 
 # FastAPI uygulamasını oluştur
 app = FastAPI(
     title="CineLog API",
     description="Film takip ve sosyal paylaşım uygulaması",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
-# Security Headers Middleware
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
-        # Google OAuth için COOP ayarlarını gevşet
-        response.headers["Cross-Origin-Opener-Policy"] = "unsafe-none"
-        response.headers["Cross-Origin-Embedder-Policy"] = "unsafe-none"
+        # Google OAuth popup penceresinin postMessage ile ana pencereye dönebilmesi için
+        # unsafe-none yerine daha güvenli same-origin-allow-popups kullanılır.
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+        # Tarayıcı MIME-sniffing saldırılarını engeller.
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        # Çapraz kaynak isteklerde tam URL yerine yalnızca origin bilgisini gönderir.
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         return response
-    
+
+
 # Middleware'leri ekle
 app.add_middleware(SecurityHeadersMiddleware)
 
-# CORS ayarları
+# CORS ayarları (useProfile.ts tarafından gönderilen Cache-Control başlığı izinli tutulur)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "Accept",
+        "Cache-Control",
+        "Origin",
+        "X-Requested-With",
+    ],
 )
 
 # Router'ları ekle
@@ -48,24 +87,13 @@ app.include_router(ai.router, prefix="/api/ai", tags=["AI Recommendations"])
 app.include_router(external.router, prefix="/api/external", tags=["External APIs"])
 
 
-@app.on_event("startup")
-async def startup_event():
-    """Uygulama başlangıcında veritabanını başlat"""
-    init_db()
-    print("✅ Veritabanı başlatıldı")
-    
-    # AI Recommendation Model'i eğit
-    from routers.ai import startup_train_model
-    await startup_train_model()
-
-
 @app.get("/")
 async def root():
     """API ana endpoint"""
     return {
         "message": "CineLog API'ye hoş geldiniz!",
         "version": "1.0.0",
-        "docs": "/docs"
+        "docs": "/docs",
     }
 
 
@@ -77,4 +105,5 @@ async def health_check():
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=8000)

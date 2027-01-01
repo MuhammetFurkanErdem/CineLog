@@ -2,7 +2,7 @@ import { useState, useRef } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../hooks/useAuth";
 import { ArrowLeft, Save, Upload, AlertCircle } from "lucide-react";
-import axios from "axios";
+import { userService } from "../../utils/api";
 
 export function ProfileEdit() {
   const navigate = useNavigate();
@@ -38,15 +38,7 @@ export function ProfileEdit() {
         }
 
         // Backend'e username güncelleme isteği
-        await axios.put(
-          "http://127.0.0.1:8000/api/users/me",
-          { username: formData.username },
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          }
-        );
+        await userService.updateProfile({ username: formData.username });
       }
 
       // localStorage'daki kullanıcı bilgilerini güncelle

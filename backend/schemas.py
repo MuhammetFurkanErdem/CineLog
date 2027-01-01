@@ -179,6 +179,22 @@ class UsernameCheckResponse(BaseModel):
     message: str
 
 
+class ForgotPasswordRequest(BaseModel):
+    """Şifre sıfırlama e-posta isteği"""
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    """Yeni şifre belirleme isteği"""
+    token: str
+    new_password: str = Field(..., min_length=8)
+
+
+class MessageResponse(BaseModel):
+    """Genel mesaj response'u"""
+    message: str
+
+
 # ==================== SOCIAL SCHEMAS ====================
 
 class CompatibilityScore(BaseModel):
