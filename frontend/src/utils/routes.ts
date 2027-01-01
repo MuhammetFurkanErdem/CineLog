@@ -11,11 +11,16 @@ import { Friends } from "../components/pages/Friends";
 import { Stats } from "../components/pages/Stats";
 import { NotFound } from "../components/pages/NotFound";
 import LoginPage from "../components/pages/LoginPage";
+import { ResetPassword } from "../components/pages/ResetPassword";
 
 export const router = createBrowserRouter([
   {
     path: "/login",
     Component: LoginPage,
+  },
+  {
+    path: "/reset-password",
+    Component: ResetPassword,
   },
   {
     path: "/",
