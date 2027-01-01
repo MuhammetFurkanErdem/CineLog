@@ -11,8 +11,8 @@ import { toast } from "sonner";
 export function Profile() {
   const { userId } = useParams<{ userId: string }>();
   const navigate = useNavigate();
-  const { logout } = useAuth();
-  
+  const { logout, currentUser } = useAuth();
+
   // Pagination state
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 18; // 3 satır x 6 sütun
@@ -56,7 +56,7 @@ export function Profile() {
 
   // Handle removing item from library
   const handleRemoveItem = async (item: any, action: 'watched' | 'favorite' | 'watchlist') => {
-    // LocalStorage'dan kaldır
+    // LocalStorage'dan kaldır (currentUser ID'si ile)
     toggleInteraction({
       id: item.id,
       type: item.type,
@@ -64,25 +64,25 @@ export function Profile() {
       poster: item.poster,
       year: item.year,
       rating: item.rating,
-    }, action);
-    
+    }, action, currentUser?.id ? String(currentUser.id) : undefined);
+
     // Backend'e sync et (film ise)
     if (item.type === 'movie') {
       try {
         // tmdb_id'yi item.id'den çıkar (format: "movie-12345")
         const tmdbId = item.id.replace('movie-', '');
-        
+
         // Kullanıcının filmlerini getir ve bu filmi bul
         const userMovies = await movieService.getUserMovies();
         const userFilm = userMovies.find((m: any) => m.tmdb_id === parseInt(tmdbId));
-        
+
         if (userFilm) {
           // Action'a göre güncelle
           const updateData: any = {};
           if (action === 'watched') updateData.izlendi = false;
           if (action === 'favorite') updateData.is_favorite = false;
           if (action === 'watchlist') updateData.is_watchlist = false;
-          
+
           await movieService.updateMovie(userFilm.id, updateData);
           toast.success('Film listenizden kaldırıldı');
         }
@@ -90,7 +90,7 @@ export function Profile() {
         console.error('Backend sync error:', error);
       }
     }
-    
+
     // Refresh library data
     refreshLibrary();
   };
@@ -137,10 +137,10 @@ export function Profile() {
   // Calculate current items based on active tab
   const allItems =
     activeTab === "watched" ? watchedItems :
-    activeTab === "favorites" ? favoriteItems :
-    activeTab === "watchlist" ? watchlistItems :
-    activeTab === "reviews" ? reviewItems :
-    [];
+      activeTab === "favorites" ? favoriteItems :
+        activeTab === "watchlist" ? watchlistItems :
+          activeTab === "reviews" ? reviewItems :
+            [];
 
   // Pagination
   const totalPages = Math.ceil(allItems.length / itemsPerPage);
@@ -150,10 +150,10 @@ export function Profile() {
   // Calculate favorite genres from favorite items
   const favoriteGenres = (() => {
     if (favoriteItems.length === 0) return [];
-    
+
     const genreCounts: Record<string, number> = {};
     const mockGenres = ['Drama', 'Aksiyon', 'Bilim-Kurgu', 'Komedi', 'Gerilim'];
-    
+
     // Count genres from favorite items (using mock data for now)
     for (let i = 0; i < favoriteItems.length; i++) {
       const randomGenre = mockGenres[Math.floor(Math.random() * mockGenres.length)];
@@ -213,14 +213,14 @@ export function Profile() {
           {/* Actions */}
           {isOwnProfile && (
             <div className="flex gap-2 sm:gap-3">
-              <button 
+              <button
                 onClick={handleEdit}
                 className="px-3 sm:px-6 py-2 sm:py-3 bg-slate-800/50 hover:bg-slate-700/50 text-white rounded-xl transition-all flex items-center gap-1.5 sm:gap-2 shadow-lg hover:scale-105 text-sm sm:text-base"
               >
                 <Settings className="w-4 h-4 sm:w-5 sm:h-5" />
                 <span className="hidden xs:inline">Düzenle</span>
               </button>
-              <button 
+              <button
                 onClick={handleLogout}
                 className="px-3 sm:px-6 py-2 sm:py-3 bg-red-500/20 hover:bg-red-500/30 text-red-300 rounded-xl transition-all flex items-center gap-1.5 sm:gap-2 border border-red-500/30 text-sm sm:text-base"
               >
@@ -238,7 +238,7 @@ export function Profile() {
                 </span>
               )}
               {isFollowing ? (
-                <button 
+                <button
                   onClick={handleUnfollow}
                   disabled={friendshipLoading}
                   className="px-8 py-3.5 bg-slate-700 hover:bg-red-500/20 hover:text-red-300 text-white rounded-xl transition-all shadow-lg hover:scale-105 flex items-center gap-2 disabled:opacity-50"
@@ -253,7 +253,7 @@ export function Profile() {
                   )}
                 </button>
               ) : (
-                <button 
+                <button
                   onClick={handleFollow}
                   disabled={friendshipLoading}
                   className="px-8 py-3.5 bg-purple-500 hover:bg-purple-600 text-white rounded-xl transition-all shadow-lg hover:shadow-purple-500/50 hover:scale-105 flex items-center gap-2 disabled:opacity-50"
@@ -362,11 +362,10 @@ export function Profile() {
             {visibility.canSeeWatched && (
               <button
                 onClick={() => setActiveTab("watched")}
-                className={`px-3 sm:px-6 py-2 sm:py-3 rounded-t-xl transition-all whitespace-nowrap text-sm sm:text-base flex-shrink-0 ${
-                  activeTab === "watched"
-                    ? "bg-purple-500/20 text-purple-300 border-b-2 border-purple-500"
-                    : "text-gray-400 hover:text-gray-300"
-                }`}
+                className={`px-3 sm:px-6 py-2 sm:py-3 rounded-t-xl transition-all whitespace-nowrap text-sm sm:text-base flex-shrink-0 ${activeTab === "watched"
+                  ? "bg-purple-500/20 text-purple-300 border-b-2 border-purple-500"
+                  : "text-gray-400 hover:text-gray-300"
+                  }`}
               >
                 İzlenenler ({watchedItems.length})
               </button>
@@ -374,11 +373,10 @@ export function Profile() {
             {visibility.canSeeFavorites && (
               <button
                 onClick={() => setActiveTab("favorites")}
-                className={`px-3 sm:px-6 py-2 sm:py-3 rounded-t-xl transition-all whitespace-nowrap text-sm sm:text-base flex-shrink-0 ${
-                  activeTab === "favorites"
-                    ? "bg-purple-500/20 text-purple-300 border-b-2 border-purple-500"
-                    : "text-gray-400 hover:text-gray-300"
-                }`}
+                className={`px-3 sm:px-6 py-2 sm:py-3 rounded-t-xl transition-all whitespace-nowrap text-sm sm:text-base flex-shrink-0 ${activeTab === "favorites"
+                  ? "bg-purple-500/20 text-purple-300 border-b-2 border-purple-500"
+                  : "text-gray-400 hover:text-gray-300"
+                  }`}
               >
                 Favoriler ({favoriteItems.length})
               </button>
@@ -386,11 +384,10 @@ export function Profile() {
             {visibility.canSeeWatchlist && (
               <button
                 onClick={() => setActiveTab("watchlist")}
-                className={`px-3 sm:px-6 py-2 sm:py-3 rounded-t-xl transition-all whitespace-nowrap text-sm sm:text-base flex-shrink-0 ${
-                  activeTab === "watchlist"
-                    ? "bg-purple-500/20 text-purple-300 border-b-2 border-purple-500"
-                    : "text-gray-400 hover:text-gray-300"
-                }`}
+                className={`px-3 sm:px-6 py-2 sm:py-3 rounded-t-xl transition-all whitespace-nowrap text-sm sm:text-base flex-shrink-0 ${activeTab === "watchlist"
+                  ? "bg-purple-500/20 text-purple-300 border-b-2 border-purple-500"
+                  : "text-gray-400 hover:text-gray-300"
+                  }`}
               >
                 İzlenecekler ({watchlistItems.length})
               </button>
@@ -398,11 +395,10 @@ export function Profile() {
             {visibility.canSeeReviews && (
               <button
                 onClick={() => setActiveTab("reviews")}
-                className={`px-3 sm:px-6 py-2 sm:py-3 rounded-t-xl transition-all whitespace-nowrap text-sm sm:text-base flex-shrink-0 ${
-                  activeTab === "reviews"
-                    ? "bg-purple-500/20 text-purple-300 border-b-2 border-purple-500"
-                    : "text-gray-400 hover:text-gray-300"
-                }`}
+                className={`px-3 sm:px-6 py-2 sm:py-3 rounded-t-xl transition-all whitespace-nowrap text-sm sm:text-base flex-shrink-0 ${activeTab === "reviews"
+                  ? "bg-purple-500/20 text-purple-300 border-b-2 border-purple-500"
+                  : "text-gray-400 hover:text-gray-300"
+                  }`}
               >
                 İncelemeler ({reviewItems.length})
               </button>
@@ -422,11 +418,11 @@ export function Profile() {
                 // ID'den type ve gerçek ID'yi çıkar (örn: "movie-123" -> type: movie, id: 123)
                 const [type, ...idParts] = item.id.split('-');
                 const detailId = idParts.join('-');
-                const detailPath = 
+                const detailPath =
                   type === 'movie' ? `/movie/${detailId}` :
-                  type === 'series' ? `/series/${detailId}` :
-                  type === 'anime' ? `/anime/${detailId}` :
-                  '#';
+                    type === 'series' ? `/series/${detailId}` :
+                      type === 'anime' ? `/anime/${detailId}` :
+                        '#';
 
                 return (
                   <div key={item.id} className="group relative">
@@ -437,7 +433,7 @@ export function Profile() {
                         className="w-full aspect-[2/3] object-cover rounded-lg group-hover:ring-2 group-hover:ring-purple-500/50 transition-all cursor-pointer"
                       />
                     </Link>
-                    {isOwnProfile && (
+                    {isOwnProfile && activeTab !== "reviews" && (
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -483,11 +479,10 @@ export function Profile() {
                       <button
                         key={page}
                         onClick={() => setCurrentPage(page)}
-                        className={`min-w-[40px] h-10 rounded-lg font-medium transition-all ${
-                          currentPage === page
-                            ? "bg-purple-500 text-white"
-                            : "bg-slate-800/50 border border-slate-700 text-gray-400 hover:text-white hover:border-purple-500/50"
-                        }`}
+                        className={`min-w-[40px] h-10 rounded-lg font-medium transition-all ${currentPage === page
+                          ? "bg-purple-500 text-white"
+                          : "bg-slate-800/50 border border-slate-700 text-gray-400 hover:text-white hover:border-purple-500/50"
+                          }`}
                       >
                         {page}
                       </button>

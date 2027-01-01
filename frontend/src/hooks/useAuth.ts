@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { User, currentUser as mockCurrentUser } from "../utils/mockData";
+import { clearLibrary } from "../utils/storage";
 
 interface AuthState {
   currentUser: User | null;
@@ -18,13 +19,13 @@ export function useAuth() {
         return { currentUser: null, isAuthenticated: false };
       }
     }
-    
+
     // Fallback to mock data if localStorage is empty
     if (mockCurrentUser) {
       localStorage.setItem("currentUser", JSON.stringify(mockCurrentUser));
       return { currentUser: mockCurrentUser, isAuthenticated: true };
     }
-    
+
     return { currentUser: null, isAuthenticated: false };
   });
 
@@ -55,8 +56,13 @@ export function useAuth() {
   };
 
   const logout = () => {
+    // Mevcut kullanıcının localStorage verisini temizle
+    if (authState.currentUser?.id) {
+      clearLibrary(String(authState.currentUser.id));
+    }
     localStorage.removeItem("currentUser");
     localStorage.removeItem("access_token");
+    localStorage.removeItem("rememberedUsername");
     setAuthState({ currentUser: null, isAuthenticated: false });
   };
 

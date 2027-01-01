@@ -15,14 +15,31 @@ export interface LibraryItem {
 
 export type InteractionAction = 'watched' | 'favorite' | 'watchlist';
 
-const STORAGE_KEY = 'cinelog_user_library';
+// Dinamik storage key - kullanıcı ID'sine göre değişir
+function getStorageKey(userId?: string): string {
+  if (userId) {
+    return `cinelog_user_library_${userId}`;
+  }
+  // Fallback - currentUser'dan ID'yi almaya çalış
+  try {
+    const currentUser = localStorage.getItem('currentUser');
+    if (currentUser) {
+      const user = JSON.parse(currentUser);
+      return `cinelog_user_library_${user.id}`;
+    }
+  } catch (error) {
+    console.error('Error parsing currentUser:', error);
+  }
+  return 'cinelog_user_library'; // Son fallback
+}
 
 /**
  * Get all items from localStorage
  */
-function getStorageData(): LibraryItem[] {
+function getStorageData(userId?: string): LibraryItem[] {
   try {
-    const data = localStorage.getItem(STORAGE_KEY);
+    const storageKey = getStorageKey(userId);
+    const data = localStorage.getItem(storageKey);
     return data ? JSON.parse(data) : [];
   } catch (error) {
     console.error('Error reading from localStorage:', error);
@@ -33,9 +50,10 @@ function getStorageData(): LibraryItem[] {
 /**
  * Save items to localStorage
  */
-function setStorageData(items: LibraryItem[]): void {
+function setStorageData(items: LibraryItem[], userId?: string): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    const storageKey = getStorageKey(userId);
+    localStorage.setItem(storageKey, JSON.stringify(items));
   } catch (error) {
     console.error('Error writing to localStorage:', error);
   }
@@ -54,9 +72,10 @@ export function toggleInteraction(
     year?: number | string;
     rating?: number;
   },
-  action: InteractionAction
+  action: InteractionAction,
+  userId?: string
 ): boolean {
-  const items = getStorageData();
+  const items = getStorageData(userId);
   const existingIndex = items.findIndex((item) => item.id === itemData.id);
 
   if (existingIndex !== -1) {
@@ -66,15 +85,15 @@ export function toggleInteraction(
     items[existingIndex].timestamp = Date.now();
 
     // If all interactions are false, remove the item
-    if (!items[existingIndex].watched && 
-        !items[existingIndex].favorite && 
-        !items[existingIndex].watchlist) {
+    if (!items[existingIndex].watched &&
+      !items[existingIndex].favorite &&
+      !items[existingIndex].watchlist) {
       items.splice(existingIndex, 1);
-      setStorageData(items);
+      setStorageData(items, userId);
       return false;
     }
 
-    setStorageData(items);
+    setStorageData(items, userId);
     return items[existingIndex][action];
   } else {
     // Item doesn't exist - create new item with the action set to true
@@ -86,7 +105,7 @@ export function toggleInteraction(
       timestamp: Date.now(),
     };
     items.push(newItem);
-    setStorageData(items);
+    setStorageData(items, userId);
     return true;
   }
 }
@@ -94,12 +113,12 @@ export function toggleInteraction(
 /**
  * Get the status of a specific item
  */
-export function getItemStatus(id: string): {
+export function getItemStatus(id: string, userId?: string): {
   isWatched: boolean;
   isFavorite: boolean;
   isWatchlist: boolean;
 } {
-  const items = getStorageData();
+  const items = getStorageData(userId);
   const item = items.find((item) => item.id === id);
 
   return {
@@ -112,21 +131,22 @@ export function getItemStatus(id: string): {
 /**
  * Get all items from user library
  */
-export function getUserLibrary(): LibraryItem[] {
-  return getStorageData();
+export function getUserLibrary(userId?: string): LibraryItem[] {
+  return getStorageData(userId);
 }
 
 /**
  * Get items filtered by interaction type
  */
-export function getItemsByInteraction(action: InteractionAction): LibraryItem[] {
-  const items = getStorageData();
+export function getItemsByInteraction(action: InteractionAction, userId?: string): LibraryItem[] {
+  const items = getStorageData(userId);
   return items.filter((item) => item[action] === true);
 }
 
 /**
- * Clear all library data (useful for logout or reset)
+ * Clear all library data for a specific user (useful for logout or reset)
  */
-export function clearLibrary(): void {
-  localStorage.removeItem(STORAGE_KEY);
+export function clearLibrary(userId?: string): void {
+  const storageKey = getStorageKey(userId);
+  localStorage.removeItem(storageKey);
 }

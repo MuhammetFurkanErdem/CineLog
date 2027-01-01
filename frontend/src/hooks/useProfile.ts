@@ -36,7 +36,7 @@ export function useProfile({ userId }: UseProfileParams) {
     hasPendingReceived: false,
   });
   const [friendshipLoading, setFriendshipLoading] = useState(false);
-  
+
   // Determine profile mode
   const profileUserId = userId || currentUser?.id || "";
   const isOwnProfile = currentUser ? profileUserId === currentUser.id : false;
@@ -69,7 +69,7 @@ export function useProfile({ userId }: UseProfileParams) {
           // Fetch user profile
           const userResponse = await axios.get(`${API_BASE_URL}/users/${profileUserId}?_t=${timestamp}`);
           setFetchedUser(userResponse.data);
-          
+
           // Fetch user's films (with cache bypass)
           try {
             const filmsResponse = await axios.get(`${API_BASE_URL}/users/${profileUserId}/films?_t=${timestamp}`, {
@@ -81,7 +81,7 @@ export function useProfile({ userId }: UseProfileParams) {
             console.log("Could not fetch user films:", filmError);
             setFetchedFilms([]);
           }
-          
+
           // Fetch user's reviews
           try {
             const reviewsResponse = await userService.getUserReviews(profileUserId);
@@ -109,7 +109,7 @@ export function useProfile({ userId }: UseProfileParams) {
     };
 
     fetchUserData();
-    
+
     // Auto-refresh friend's profile every 3 seconds (more frequent)
     if (!isOwnProfile && profileUserId) {
       console.log('⏰ Setting up auto-refresh for profile:', profileUserId);
@@ -193,8 +193,8 @@ export function useProfile({ userId }: UseProfileParams) {
   // Get user's library
   const library = useMemo<LibraryItem[]>(() => {
     if (isOwnProfile) {
-      // Own profile: use localStorage
-      return getUserLibrary() as LibraryItem[];
+      // Own profile: use localStorage with currentUser ID
+      return getUserLibrary(currentUser?.id ? String(currentUser.id) : undefined) as LibraryItem[];
     }
     // Other user's profile: convert backend films to LibraryItem format
     if (fetchedFilms.length > 0) {
@@ -212,7 +212,7 @@ export function useProfile({ userId }: UseProfileParams) {
       }));
     }
     return [];
-  }, [profileUserId, refreshKey, isOwnProfile, fetchedFilms]);
+  }, [profileUserId, refreshKey, isOwnProfile, fetchedFilms, currentUser?.id]);
 
   // Calculate stats
   const stats = useMemo(() => {

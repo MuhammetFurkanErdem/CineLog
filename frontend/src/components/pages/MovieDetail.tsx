@@ -4,9 +4,6 @@ import {
   Star,
   Heart,
   Bookmark,
-  Clock,
-  Calendar,
-  Tv,
   Share2,
   ThumbsUp,
   Loader2,
@@ -15,6 +12,7 @@ import {
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { tr } from "date-fns/locale";
+import { useAuth } from "../../hooks/useAuth";
 import { movieService, externalService, jikanService } from "../../utils/api";
 import { toggleInteraction, getItemStatus } from "../../utils/storage";
 
@@ -92,14 +90,14 @@ interface AnimeData {
   synopsis?: string;
   images?: { jpg: { image_url: string; large_image_url: string } };
   characters?: Array<{
-    character: { 
-      mal_id: number; 
-      name: string; 
-      images?: { jpg: { image_url: string } } 
+    character: {
+      mal_id: number;
+      name: string;
+      images?: { jpg: { image_url: string } }
     };
     role: string;
-    voice_actors?: Array<{ 
-      person: { 
+    voice_actors?: Array<{
+      person: {
         mal_id?: number;
         name: string;
         images?: { jpg: { image_url: string } };
@@ -136,6 +134,7 @@ interface MovieReview {
 
 export function MovieDetail() {
   const { movieId } = useParams();
+  const { currentUser } = useAuth();
 
   const [movie, setMovie] = useState<TMDBMovie | null>(null);
   const [userFilm, setUserFilm] = useState<UserFilm | null>(null);
@@ -145,7 +144,6 @@ export function MovieDetail() {
 
   // External API data
   const [externalData, setExternalData] = useState<TVShowData | AnimeData | null>(null);
-  const [externalLoading, setExternalLoading] = useState(false);
   const [showEpisodes, setShowEpisodes] = useState(false);
 
   const [userRating, setUserRating] = useState(0);
@@ -164,28 +162,28 @@ export function MovieDetail() {
   useEffect(() => {
     const fetchMovieData = async () => {
       if (!movieId) return;
-      
+
       setLoading(true);
       setError(null);
-      
+
       try {
         // TMDB'den film detaylarını al
         const tmdbMovie = await movieService.getMovieDetails(parseInt(movieId));
         setMovie(tmdbMovie);
-        
+
         // localStorage'dan durum kontrolü
-        const localStatus = getItemStatus(`movie-${movieId}`);
+        const localStatus = getItemStatus(`movie-${movieId}`, currentUser?.id ? String(currentUser.id) : undefined);
         setIsWatched(localStatus.isWatched);
         setIsFavorite(localStatus.isFavorite);
         setIsInWatchlist(localStatus.isWatchlist);
-        
+
         // Kullanıcının film listesini kontrol et (backend)
         try {
           const userMovies = await movieService.getUserMovies();
           const existingFilm = userMovies.find(
             (f: UserFilm) => f.tmdb_id === parseInt(movieId)
           );
-          
+
           if (existingFilm) {
             setUserFilm(existingFilm);
             setUserRating(existingFilm.kisisel_puan || 0);
@@ -209,7 +207,7 @@ export function MovieDetail() {
   useEffect(() => {
     const fetchReviews = async () => {
       if (!movieId) return;
-      
+
       setReviewsLoading(true);
       try {
         const reviews = await movieService.getMovieReviews(parseInt(movieId));
@@ -230,17 +228,15 @@ export function MovieDetail() {
     const fetchExternalData = async () => {
       if (!movie || !movie.title) return;
 
-      setExternalLoading(true);
-      
       try {
         // Determine if this is a TV show or anime based on genres
         const genreNames = movie.genres?.map(g => g.name.toLowerCase()) || [];
-        const isAnime = genreNames.includes('animation') && 
-                       (movie.title.toLowerCase().includes('anime') || 
-                        genreNames.includes('anime'));
-        const isTVShow = genreNames.includes('tv') || 
-                        movie.title.toLowerCase().includes('series') ||
-                        movie.title.toLowerCase().includes('season');
+        const isAnime = genreNames.includes('animation') &&
+          (movie.title.toLowerCase().includes('anime') ||
+            genreNames.includes('anime'));
+        const isTVShow = genreNames.includes('tv') ||
+          movie.title.toLowerCase().includes('series') ||
+          movie.title.toLowerCase().includes('season');
 
         if (isAnime) {
           // Fetch anime data from Jikan/MyAnimeList
@@ -258,8 +254,6 @@ export function MovieDetail() {
       } catch (err) {
         console.error("Error fetching external data:", err);
         // Don't show error to user, external data is optional
-      } finally {
-        setExternalLoading(false);
       }
     };
 
@@ -269,15 +263,15 @@ export function MovieDetail() {
   // İzledim butonuna tıklandığında
   const handleWatchedClick = async () => {
     if (!movie || actionLoading) return;
-    
+
     // localStorage'a kaydet (profil için)
-    const posterUrl = movie.poster_path 
-      ? `https://image.tmdb.org/t/p/w500${movie.poster_path}` 
+    const posterUrl = movie.poster_path
+      ? `https://image.tmdb.org/t/p/w500${movie.poster_path}`
       : "/placeholder-movie.png";
-    const releaseYear = movie.release_date 
-      ? new Date(movie.release_date).getFullYear() 
+    const releaseYear = movie.release_date
+      ? new Date(movie.release_date).getFullYear()
       : undefined;
-    
+
     const newState = toggleInteraction(
       {
         id: `movie-${movie.id}`,
@@ -287,10 +281,11 @@ export function MovieDetail() {
         year: releaseYear,
         rating: movie.vote_average || undefined,
       },
-      'watched'
+      'watched',
+      currentUser?.id ? String(currentUser.id) : undefined
     );
     setIsWatched(newState);
-    
+
     // Backend'e de kaydet (opsiyonel)
     setActionLoading(true);
     try {
@@ -324,10 +319,10 @@ export function MovieDetail() {
   // Puan verildiğinde
   const handleRatingClick = async (rating: number) => {
     if (!movie || actionLoading) return;
-    
+
     setUserRating(rating);
     setActionLoading(true);
-    
+
     try {
       if (userFilm) {
         // Film zaten listede, puanı güncelle
@@ -361,9 +356,9 @@ export function MovieDetail() {
   // İnceleme paylaşıldığında
   const handleReviewSubmit = async () => {
     if (!movie || actionLoading || !reviewText.trim()) return;
-    
+
     setActionLoading(true);
-    
+
     try {
       if (userFilm) {
         // Film zaten listede, yorumu güncelle
@@ -386,7 +381,7 @@ export function MovieDetail() {
         setIsWatched(true);
       }
       setShowReviewForm(false);
-      
+
       // İnceleme paylaşıldıktan sonra listeyi yenile
       try {
         const reviews = await movieService.getMovieReviews(parseInt(movieId!));
@@ -402,6 +397,32 @@ export function MovieDetail() {
     }
   };
 
+  const handleReviewDelete = async () => {
+    if (!movie || actionLoading || !userFilm) return;
+
+    setActionLoading(true);
+    try {
+      const updated = await movieService.updateMovie(userFilm.id, {
+        kisisel_yorum: null,
+      });
+      setUserFilm(updated);
+      setReviewText("");
+      setShowReviewForm(false);
+
+      try {
+        const reviews = await movieService.getMovieReviews(parseInt(movieId!));
+        setMovieReviews(reviews);
+      } catch {
+        // Sessizce devam et
+      }
+    } catch (err: any) {
+      console.error("İnceleme silinirken hata:", err);
+      alert(err.response?.data?.detail || "İnceleme silinemedi");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   // Paylaş butonu
   const handleShare = () => {
     if (navigator.share && movie) {
@@ -409,7 +430,7 @@ export function MovieDetail() {
         title: movie.title,
         text: `${movie.title} filmini CineLog'da keşfet!`,
         url: window.location.href,
-      }).catch(() => {});
+      }).catch(() => { });
     } else {
       // Fallback: URL'i kopyala
       navigator.clipboard.writeText(window.location.href);
@@ -420,15 +441,15 @@ export function MovieDetail() {
   // Favori butonuna tıklandığında
   const handleFavoriteClick = async () => {
     if (!movie || actionLoading) return;
-    
+
     // localStorage'a kaydet (profil için)
-    const posterUrl = movie.poster_path 
-      ? `https://image.tmdb.org/t/p/w500${movie.poster_path}` 
+    const posterUrl = movie.poster_path
+      ? `https://image.tmdb.org/t/p/w500${movie.poster_path}`
       : "/placeholder-movie.png";
-    const releaseYear = movie.release_date 
-      ? new Date(movie.release_date).getFullYear() 
+    const releaseYear = movie.release_date
+      ? new Date(movie.release_date).getFullYear()
       : undefined;
-    
+
     const newState = toggleInteraction(
       {
         id: `movie-${movie.id}`,
@@ -438,10 +459,11 @@ export function MovieDetail() {
         year: releaseYear,
         rating: movie.vote_average || undefined,
       },
-      'favorite'
+      'favorite',
+      currentUser?.id ? String(currentUser.id) : undefined
     );
     setIsFavorite(newState);
-    
+
     // Backend'e de kaydet (opsiyonel)
     setActionLoading(true);
     try {
@@ -474,15 +496,15 @@ export function MovieDetail() {
   // İzleme listesi butonuna tıklandığında
   const handleWatchlistClick = async () => {
     if (!movie || actionLoading) return;
-    
+
     // localStorage'a kaydet (profil için)
-    const posterUrl = movie.poster_path 
-      ? `https://image.tmdb.org/t/p/w500${movie.poster_path}` 
+    const posterUrl = movie.poster_path
+      ? `https://image.tmdb.org/t/p/w500${movie.poster_path}`
       : "/placeholder-movie.png";
-    const releaseYear = movie.release_date 
-      ? new Date(movie.release_date).getFullYear() 
+    const releaseYear = movie.release_date
+      ? new Date(movie.release_date).getFullYear()
       : undefined;
-    
+
     const newState = toggleInteraction(
       {
         id: `movie-${movie.id}`,
@@ -492,10 +514,11 @@ export function MovieDetail() {
         year: releaseYear,
         rating: movie.vote_average || undefined,
       },
-      'watchlist'
+      'watchlist',
+      currentUser?.id ? String(currentUser.id) : undefined
     );
     setIsInWatchlist(newState);
-    
+
     // Backend'e de kaydet (opsiyonel)
     setActionLoading(true);
     try {
@@ -555,7 +578,7 @@ export function MovieDetail() {
       {/* Hero Section - Kompakt İki Sütun Layout */}
       <div className="relative">
         <div className="flex flex-col md:flex-row gap-4 sm:gap-8">
-          
+
           {/* ========== SOL SÜTUN: Poster & Platform ========== */}
           <div className="flex-shrink-0 w-full md:w-[300px] space-y-4">
             {/* Poster */}
@@ -564,7 +587,7 @@ export function MovieDetail() {
               alt={movie.title}
               className="w-full max-w-[250px] mx-auto md:max-w-none rounded-xl object-cover shadow-2xl"
             />
-            
+
             {/* Platform Butonu - Poster ile Aynı Genişlikte */}
             {movie.watch_providers && movie.watch_providers.flatrate && movie.watch_providers.flatrate.length > 0 && (
               <div className="w-full">
@@ -603,13 +626,13 @@ export function MovieDetail() {
 
           {/* ========== SAĞ SÜTUN: İçerik ========== */}
           <div className="flex-1 flex flex-col space-y-5">
-            
+
             {/* 1. Başlık - Kompakt */}
             <div>
               <h1 className="text-3xl md:text-4xl font-bold text-white leading-tight mb-2">
                 {movie.title}
               </h1>
-              
+
               {/* 2. Meta Veriler */}
               <div className="flex items-center gap-3 text-sm text-gray-400">
                 {releaseYear && <span>{releaseYear}</span>}
@@ -646,11 +669,10 @@ export function MovieDetail() {
               <button
                 onClick={handleWatchedClick}
                 disabled={actionLoading}
-                className={`px-6 py-2.5 rounded-lg font-medium transition-all shadow-md hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed ${
-                  isWatched
-                    ? "bg-green-500 text-white"
-                    : "bg-gradient-to-r from-purple-500 to-pink-500 text-white hover:from-purple-600 hover:to-pink-600"
-                }`}
+                className={`px-6 py-2.5 rounded-lg font-medium transition-all shadow-md hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed ${isWatched
+                  ? "bg-green-500 text-white"
+                  : "bg-gradient-to-r from-purple-500 to-pink-500 text-white hover:from-purple-600 hover:to-pink-600"
+                  }`}
               >
                 {actionLoading ? (
                   <Loader2 className="w-5 h-5 animate-spin" />
@@ -665,11 +687,10 @@ export function MovieDetail() {
                 onClick={handleFavoriteClick}
                 disabled={actionLoading}
                 title="Favorilere Ekle"
-                className={`p-2.5 rounded-lg transition-all border disabled:opacity-50 disabled:cursor-not-allowed ${
-                  isFavorite
-                    ? "bg-pink-500/20 border-pink-500/50 text-pink-400"
-                    : "bg-slate-800/30 border-slate-700 text-gray-400 hover:border-pink-400/50 hover:text-pink-400"
-                }`}
+                className={`p-2.5 rounded-lg transition-all border disabled:opacity-50 disabled:cursor-not-allowed ${isFavorite
+                  ? "bg-pink-500/20 border-pink-500/50 text-pink-400"
+                  : "bg-slate-800/30 border-slate-700 text-gray-400 hover:border-pink-400/50 hover:text-pink-400"
+                  }`}
               >
                 <Heart className={`w-5 h-5 ${isFavorite ? "fill-current" : ""}`} />
               </button>
@@ -678,11 +699,10 @@ export function MovieDetail() {
                 onClick={handleWatchlistClick}
                 disabled={actionLoading}
                 title="İzleme Listesine Ekle"
-                className={`p-2.5 rounded-lg transition-all border disabled:opacity-50 disabled:cursor-not-allowed ${
-                  isInWatchlist
-                    ? "bg-blue-500/20 border-blue-500/50 text-blue-400"
-                    : "bg-slate-800/30 border-slate-700 text-gray-400 hover:border-blue-400/50 hover:text-blue-400"
-                }`}
+                className={`p-2.5 rounded-lg transition-all border disabled:opacity-50 disabled:cursor-not-allowed ${isInWatchlist
+                  ? "bg-blue-500/20 border-blue-500/50 text-blue-400"
+                  : "bg-slate-800/30 border-slate-700 text-gray-400 hover:border-blue-400/50 hover:text-blue-400"
+                  }`}
               >
                 <Bookmark className={`w-5 h-5 ${isInWatchlist ? "fill-current" : ""}`} />
               </button>
@@ -819,7 +839,7 @@ export function MovieDetail() {
                           <p className="text-[10px] text-purple-400 truncate mb-2" title={char.role}>
                             {char.role}
                           </p>
-                          
+
                           {/* Voice Actor */}
                           {char.voice_actors && char.voice_actors.length > 0 && char.voice_actors[0]?.person && (
                             <div className="pt-2 border-t border-slate-600/50">
@@ -848,41 +868,41 @@ export function MovieDetail() {
                     .filter((member: any) => {
                       // Show key positions only
                       const positions = member.positions?.join(', ').toLowerCase() || '';
-                      return positions.includes('director') || 
-                             positions.includes('producer') || 
-                             positions.includes('composition') ||
-                             positions.includes('character design') ||
-                             positions.includes('music');
+                      return positions.includes('director') ||
+                        positions.includes('producer') ||
+                        positions.includes('composition') ||
+                        positions.includes('character design') ||
+                        positions.includes('music');
                     })
                     .slice(0, 6)
                     .map((member: any, idx: number) => (
-                    <div key={idx} className="flex items-center gap-3 bg-slate-800/30 rounded-lg p-3 border border-slate-700/50">
-                      {/* Staff Image */}
-                      {member.person?.images?.jpg?.image_url ? (
-                        <img
-                          src={member.person.images.jpg.image_url}
-                          alt={member.person.name}
-                          className="w-12 h-12 rounded-full object-cover border-2 border-slate-600"
-                        />
-                      ) : (
-                        <div className="w-12 h-12 rounded-full bg-slate-700 flex items-center justify-center border-2 border-slate-600">
-                          <span className="text-gray-400 text-sm font-bold">
-                            {member.person?.name?.charAt(0) || '?'}
-                          </span>
+                      <div key={idx} className="flex items-center gap-3 bg-slate-800/30 rounded-lg p-3 border border-slate-700/50">
+                        {/* Staff Image */}
+                        {member.person?.images?.jpg?.image_url ? (
+                          <img
+                            src={member.person.images.jpg.image_url}
+                            alt={member.person.name}
+                            className="w-12 h-12 rounded-full object-cover border-2 border-slate-600"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-full bg-slate-700 flex items-center justify-center border-2 border-slate-600">
+                            <span className="text-gray-400 text-sm font-bold">
+                              {member.person?.name?.charAt(0) || '?'}
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Staff Info */}
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs text-white font-semibold leading-tight truncate" title={member.person?.name}>
+                            {member.person?.name}
+                          </p>
+                          <p className="text-[10px] text-gray-400 truncate mt-0.5" title={member.positions?.join(', ')}>
+                            {member.positions?.slice(0, 2).join(', ')}
+                          </p>
                         </div>
-                      )}
-                      
-                      {/* Staff Info */}
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs text-white font-semibold leading-tight truncate" title={member.person?.name}>
-                          {member.person?.name}
-                        </p>
-                        <p className="text-[10px] text-gray-400 truncate mt-0.5" title={member.positions?.join(', ')}>
-                          {member.positions?.slice(0, 2).join(', ')}
-                        </p>
                       </div>
-                    </div>
-                  ))}
+                    ))}
                 </div>
               </div>
             )}
@@ -942,12 +962,12 @@ export function MovieDetail() {
             </h2>
             {showEpisodes ? <ChevronUp className="w-6 h-6" /> : <ChevronDown className="w-6 h-6" />}
           </button>
-          
+
           {showEpisodes && (
             <div className="mt-4 space-y-2 max-h-96 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent">
               {externalData._embedded.episodes.map((episode) => (
-                <div 
-                  key={episode.id} 
+                <div
+                  key={episode.id}
                   className="p-4 bg-slate-800/40 rounded-lg border border-slate-700/50 hover:border-purple-500/30 transition-all"
                 >
                   <div className="flex items-start justify-between gap-4">
@@ -960,7 +980,7 @@ export function MovieDetail() {
                       </div>
                       {episode.summary && (
                         <p className="text-sm text-gray-400 line-clamp-2"
-                           dangerouslySetInnerHTML={{ __html: episode.summary }}
+                          dangerouslySetInnerHTML={{ __html: episode.summary }}
                         />
                       )}
                     </div>
@@ -994,11 +1014,10 @@ export function MovieDetail() {
               className="group relative disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0"
             >
               <Star
-                className={`w-7 h-7 sm:w-9 sm:h-9 transition-all ${
-                  rating <= (hoveredRating || userRating)
-                    ? "text-yellow-400 fill-yellow-400"
-                    : "text-gray-600"
-                }`}
+                className={`w-7 h-7 sm:w-9 sm:h-9 transition-all ${rating <= (hoveredRating || userRating)
+                  ? "text-yellow-400 fill-yellow-400"
+                  : "text-gray-600"
+                  }`}
               />
               <span className="absolute -bottom-5 sm:-bottom-6 left-1/2 -translate-x-1/2 text-xs sm:text-sm text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity">
                 {rating}
@@ -1020,6 +1039,17 @@ export function MovieDetail() {
         <h2 className="text-xl sm:text-2xl text-white mb-4">
           İnceleme Yaz
         </h2>
+        {userFilm?.kisisel_yorum && !showReviewForm && (
+          <div className="mb-3 flex justify-end">
+            <button
+              onClick={handleReviewDelete}
+              disabled={actionLoading}
+              className="px-3 py-2 text-sm rounded-lg border border-red-500/30 text-red-300 hover:bg-red-500/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Yorumu Kaldır
+            </button>
+          </div>
+        )}
         {!showReviewForm ? (
           <button
             onClick={() => setShowReviewForm(true)}
@@ -1070,7 +1100,7 @@ export function MovieDetail() {
           </div>
         ) : (
           movieReviews.map((review) => {
-            const avatarUrl = review.user.picture || 
+            const avatarUrl = review.user.picture ||
               `https://api.dicebear.com/7.x/avataaars/svg?seed=${review.user.username}`;
 
             return (

@@ -4,6 +4,7 @@ import { formatDistanceToNow } from "date-fns";
 import { tr } from "date-fns/locale";
 import { useEffect, useState, useCallback } from "react";
 import { userService, socialService } from "../../utils/api";
+import { toast } from "sonner";
 
 interface User {
   id: number;
@@ -70,17 +71,29 @@ export function Home() {
   const [loading, setLoading] = useState(true);
   const [feedSource, setFeedSource] = useState<"all" | "friends" | "me">("all");
   const [feedLoading, setFeedLoading] = useState(false);
-  
+
   // Activity interactions state
   const [interactions, setInteractions] = useState<Record<number, ActivityInteraction>>({});
   const [likeLoading, setLikeLoading] = useState<number | null>(null);
   const [commentInput, setCommentInput] = useState<Record<number, string>>({});
   const [showComments, setShowComments] = useState<number | null>(null);
   const [commentLoading, setCommentLoading] = useState<number | null>(null);
-  
+
   // Edit comment state
   const [editingComment, setEditingComment] = useState<number | null>(null);
   const [editCommentText, setEditCommentText] = useState<string>("");
+
+  const refreshInteractions = useCallback(async (filmId: number) => {
+    try {
+      const interaction = await socialService.getActivityInteractions(filmId);
+      setInteractions(prev => ({
+        ...prev,
+        [filmId]: interaction,
+      }));
+    } catch (error) {
+      console.error("Etkileşimler yenilenemedi:", error);
+    }
+  }, []);
 
   const getBadgeStyle = (rarity: "legendary" | "rare" | "common") => {
     switch (rarity) {
@@ -101,7 +114,7 @@ export function Home() {
       const feedResponse = await socialService.getFeed(20, source);
       console.log('📦 Feed response:', { source, itemCount: feedResponse.length });
       setFeed(feedResponse);
-      
+
       // Fetch interactions for each feed item
       const interactionsMap: Record<number, ActivityInteraction> = {};
       for (const item of feedResponse) {
@@ -125,7 +138,7 @@ export function Home() {
     try {
       setLikeLoading(filmId);
       const currentInteraction = interactions[filmId];
-      
+
       if (currentInteraction?.is_liked_by_me) {
         await socialService.unlikeActivity(filmId);
         setInteractions(prev => ({
@@ -158,11 +171,11 @@ export function Home() {
   const handleAddComment = async (filmId: number) => {
     const content = commentInput[filmId]?.trim();
     if (!content) return;
-    
+
     try {
       setCommentLoading(filmId);
       const newComment = await socialService.addComment(filmId, content);
-      
+
       setInteractions(prev => ({
         ...prev,
         [filmId]: {
@@ -171,10 +184,12 @@ export function Home() {
           comments: [newComment, ...(prev[filmId]?.comments || [])]
         }
       }));
-      
+
       setCommentInput(prev => ({ ...prev, [filmId]: "" }));
+      toast.success("Yorum eklendi");
     } catch (error) {
       console.error("Yorum eklenemedi:", error);
+      toast.error("Yorum eklenemedi");
     } finally {
       setCommentLoading(null);
     }
@@ -184,19 +199,21 @@ export function Home() {
   const handleDeleteComment = async (filmId: number, commentId: number) => {
     console.log('🗑️ Deleting comment:', { filmId, commentId });
     try {
+      setCommentLoading(commentId);
       const result = await socialService.deleteComment(commentId);
       console.log('✅ Delete comment result:', result);
-      
-      setInteractions(prev => ({
-        ...prev,
-        [filmId]: {
-          ...prev[filmId],
-          comment_count: prev[filmId].comment_count - 1,
-          comments: prev[filmId].comments.filter(c => c.id !== commentId)
-        }
-      }));
+
+      await refreshInteractions(filmId);
+
+      if (editingComment === commentId) {
+        handleCancelEdit();
+      }
+      toast.success("Yorum silindi");
     } catch (error) {
       console.error("Yorum silinemedi:", error);
+      toast.error("Yorum silinemedi");
+    } finally {
+      setCommentLoading(null);
     }
   };
 
@@ -216,25 +233,19 @@ export function Home() {
   const handleUpdateComment = async (filmId: number, commentId: number) => {
     const content = editCommentText.trim();
     if (!content) return;
-    
+
     try {
       setCommentLoading(commentId);
-      const updatedComment = await socialService.updateComment(commentId, content);
-      
-      setInteractions(prev => ({
-        ...prev,
-        [filmId]: {
-          ...prev[filmId],
-          comments: prev[filmId].comments.map(c => 
-            c.id === commentId ? { ...c, content: updatedComment.content } : c
-          )
-        }
-      }));
-      
+      await socialService.updateComment(commentId, content);
+
+      await refreshInteractions(filmId);
+
       setEditingComment(null);
       setEditCommentText("");
+      toast.success("Yorum güncellendi");
     } catch (error) {
       console.error("Yorum güncellenemedi:", error);
+      toast.error("Yorum güncellenemedi");
     } finally {
       setCommentLoading(null);
     }
@@ -254,7 +265,7 @@ export function Home() {
         setStats(statsResponse);
         setWeeklyMovies(weeklyCount);
         setFeed(feedResponse);
-        
+
         // Fetch interactions for each feed item
         const interactionsMap: Record<number, ActivityInteraction> = {};
         for (const item of feedResponse) {
@@ -382,40 +393,37 @@ export function Home() {
           <div className="flex bg-slate-900/70 rounded-lg p-1 gap-0.5 sm:gap-1">
             <button
               onClick={() => setFeedSource("all")}
-              className={`px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm font-medium transition-all flex items-center gap-1 sm:gap-2 ${
-                feedSource === "all"
-                  ? "bg-purple-500/30 text-purple-300 border border-purple-500/30"
-                  : "text-gray-400 hover:text-white hover:bg-slate-700/50"
-              }`}
+              className={`px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm font-medium transition-all flex items-center gap-1 sm:gap-2 ${feedSource === "all"
+                ? "bg-purple-500/30 text-purple-300 border border-purple-500/30"
+                : "text-gray-400 hover:text-white hover:bg-slate-700/50"
+                }`}
             >
               <Globe className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span className="hidden xs:inline">Hepsi</span>
             </button>
             <button
               onClick={() => setFeedSource("friends")}
-              className={`px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm font-medium transition-all flex items-center gap-1 sm:gap-2 ${
-                feedSource === "friends"
-                  ? "bg-purple-500/30 text-purple-300 border border-purple-500/30"
-                  : "text-gray-400 hover:text-white hover:bg-slate-700/50"
-              }`}
+              className={`px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm font-medium transition-all flex items-center gap-1 sm:gap-2 ${feedSource === "friends"
+                ? "bg-purple-500/30 text-purple-300 border border-purple-500/30"
+                : "text-gray-400 hover:text-white hover:bg-slate-700/50"
+                }`}
             >
               <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span className="hidden xs:inline">Arkadaşlar</span>
             </button>
             <button
               onClick={() => setFeedSource("me")}
-              className={`px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm font-medium transition-all flex items-center gap-1 sm:gap-2 ${
-                feedSource === "me"
-                  ? "bg-purple-500/30 text-purple-300 border border-purple-500/30"
-                  : "text-gray-400 hover:text-white hover:bg-slate-700/50"
-              }`}
+              className={`px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm font-medium transition-all flex items-center gap-1 sm:gap-2 ${feedSource === "me"
+                ? "bg-purple-500/30 text-purple-300 border border-purple-500/30"
+                : "text-gray-400 hover:text-white hover:bg-slate-700/50"
+                }`}
             >
               <UserIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span className="hidden xs:inline">Ben</span>
             </button>
           </div>
         </div>
-        
+
         {feedLoading ? (
           <div className="bg-slate-900/50 backdrop-blur rounded-xl p-8 border border-purple-500/10 text-center">
             <p className="text-gray-400">Yükleniyor...</p>
@@ -503,25 +511,33 @@ export function Home() {
 
                     {/* Actions */}
                     <div className="flex items-center gap-4 mt-3 text-gray-400">
-                      <button 
-                        onClick={() => handleLike(item.film.id)}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleLike(item.film.id);
+                        }}
                         disabled={likeLoading === item.film.id}
-                        className={`flex items-center gap-2 transition-colors px-3 py-1.5 rounded-lg ${
-                          interactions[item.film.id]?.is_liked_by_me 
-                            ? "text-pink-400 bg-pink-500/10" 
-                            : "hover:text-pink-400 hover:bg-pink-500/10"
-                        } disabled:opacity-50`}
+                        className={`flex items-center gap-2 transition-colors px-3 py-1.5 rounded-lg ${interactions[item.film.id]?.is_liked_by_me
+                          ? "text-pink-400 bg-pink-500/10"
+                          : "hover:text-pink-400 hover:bg-pink-500/10"
+                          } disabled:opacity-50`}
                       >
                         <Heart className={`w-5 h-5 ${interactions[item.film.id]?.is_liked_by_me ? "fill-pink-400" : ""}`} />
                         <span className="text-sm">{interactions[item.film.id]?.like_count || 0}</span>
                       </button>
-                      <button 
-                        onClick={() => setShowComments(showComments === item.film.id ? null : item.film.id)}
-                        className={`flex items-center gap-2 transition-colors px-3 py-1.5 rounded-lg ${
-                          showComments === item.film.id 
-                            ? "text-blue-400 bg-blue-500/10" 
-                            : "hover:text-blue-400 hover:bg-blue-500/10"
-                        }`}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setShowComments(showComments === item.film.id ? null : item.film.id);
+                        }}
+                        className={`flex items-center gap-2 transition-colors px-3 py-1.5 rounded-lg ${showComments === item.film.id
+                          ? "text-blue-400 bg-blue-500/10"
+                          : "hover:text-blue-400 hover:bg-blue-500/10"
+                          }`}
                       >
                         <MessageCircle className="w-5 h-5" />
                         <span className="text-sm">{interactions[item.film.id]?.comment_count || 0}</span>
@@ -546,6 +562,7 @@ export function Home() {
                             }}
                           />
                           <button
+                            type="button"
                             onClick={() => handleAddComment(item.film.id)}
                             disabled={commentLoading === item.film.id || !commentInput[item.film.id]?.trim()}
                             className="px-4 py-2 bg-purple-500 hover:bg-purple-600 text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
@@ -575,14 +592,24 @@ export function Home() {
                                     {editingComment === comment.id ? (
                                       <>
                                         <button
-                                          onClick={() => handleUpdateComment(item.film.id, comment.id)}
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            handleUpdateComment(item.film.id, comment.id);
+                                          }}
                                           disabled={commentLoading === comment.id || !editCommentText.trim()}
                                           className="text-green-400 hover:text-green-300 transition-colors disabled:opacity-50"
                                         >
                                           <Check className="w-4 h-4" />
                                         </button>
                                         <button
-                                          onClick={handleCancelEdit}
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            handleCancelEdit();
+                                          }}
                                           className="text-gray-500 hover:text-gray-300 transition-colors"
                                         >
                                           <X className="w-4 h-4" />
@@ -591,13 +618,23 @@ export function Home() {
                                     ) : (
                                       <>
                                         <button
-                                          onClick={() => handleStartEditComment(comment.id, comment.content)}
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            handleStartEditComment(comment.id, comment.content);
+                                          }}
                                           className="text-gray-500 hover:text-blue-400 transition-colors"
                                         >
                                           <Pencil className="w-4 h-4" />
                                         </button>
                                         <button
-                                          onClick={() => handleDeleteComment(item.film.id, comment.id)}
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            handleDeleteComment(item.film.id, comment.id);
+                                          }}
                                           className="text-gray-500 hover:text-red-400 transition-colors"
                                         >
                                           <X className="w-4 h-4" />
